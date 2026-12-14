@@ -1,11 +1,9 @@
 package main
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
 	"io"
-	"strings"
 
 	"noteroot/internal/login"
 )
@@ -31,12 +29,7 @@ func runHashPassword(args []string, stdin io.Reader, stdout, stderr io.Writer) i
 		_, _ = fmt.Fprint(stderr, hashPasswordUsage)
 		return 2
 	}
-	line, err := bufio.NewReader(stdin).ReadString('\n')
-	if err != nil && !errors.Is(err, io.EOF) {
-		_, _ = fmt.Fprintln(stderr, "hash-password: cannot read standard input")
-		return 1
-	}
-	password := strings.TrimRight(line, "\r\n")
+	password := promptSecret(stdin, stderr, "Password: ")
 	if password == "" {
 		_, _ = fmt.Fprintln(stderr, "hash-password: no password on standard input")
 		_, _ = fmt.Fprint(stderr, hashPasswordUsage)
@@ -52,5 +45,8 @@ func runHashPassword(args []string, stdin io.Reader, stdout, stderr io.Writer) i
 		return 1
 	}
 	_, _ = fmt.Fprintln(stdout, enc)
+	if isTerminal(stdin) {
+		_, _ = fmt.Fprintln(stderr, "hash-password: set the line above as NOTEROOT_LOGIN_PASSWORD_HASH (or put it in the file named by NOTEROOT_LOGIN_PASSWORD_HASH_FILE), then restart the server")
+	}
 	return 0
 }

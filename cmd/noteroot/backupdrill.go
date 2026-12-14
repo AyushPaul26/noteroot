@@ -109,7 +109,7 @@ func runBackupDrill(args []string, stdin io.Reader, getenv func(string) string, 
 			_, _ = fmt.Fprintln(stderr, "backup-drill: the notebook's encryption settings are invalid")
 			return 1
 		}
-		pw, err := readDecryptPassword(*pwFile, stdin, getenv)
+		pw, err := readDecryptPassword(*pwFile, stdin, getenv, stderr)
 		if err != nil {
 			_, _ = fmt.Fprintf(stderr, "backup-drill: %v\n", err)
 			return 1

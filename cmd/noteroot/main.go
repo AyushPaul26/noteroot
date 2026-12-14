@@ -20,18 +20,9 @@ import (
 )
 
 func main() {
-	if len(os.Args) > 1 && (os.Args[1] == "--version" || os.Args[1] == "version") {
-		fmt.Println(version.String())
-		return
-	}
-	if len(os.Args) > 1 && os.Args[1] == "decrypt" {
-		os.Exit(runDecrypt(os.Args[2:], os.Stdin, os.Getenv, os.Stdout, os.Stderr))
-	}
-	if len(os.Args) > 1 && os.Args[1] == "backup-drill" {
-		os.Exit(runBackupDrill(os.Args[2:], os.Stdin, os.Getenv, os.Stdout, os.Stderr))
-	}
-	if len(os.Args) > 1 && os.Args[1] == "hash-password" {
-		os.Exit(runHashPassword(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	code, serve := dispatch(os.Args[1:], os.Stdin, os.Getenv, os.Stdout, os.Stderr)
+	if !serve {
+		os.Exit(code)
 	}
 	if err := run(); err != nil {
 		fatal(os.Stdout, err)
@@ -72,11 +63,12 @@ func run() error {
 	logger.Info("started", "notebooks", len(reg.List()), "auth", cfg.AuthMode, "trusted_proxies", cfg.TrustedProxies.String())
 
 	srv := httpapi.New(cfg, logger, reg)
+	logger.Info("listening", "addr", cfg.ListenAddr, "data_dir", cfg.DataDir, "hint", "stop with Ctrl+C; run `noteroot help` for the other commands")
 
 	errCh := make(chan error, 1)
 	go func() {
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			errCh <- err
+			errCh <- fmt.Errorf("cannot serve on %s (is another noteroot or program using that address? change it with NOTEROOT_LISTEN): %w", cfg.ListenAddr, err)
 		}
 	}()
 

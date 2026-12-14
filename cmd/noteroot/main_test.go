@@ -18,6 +18,7 @@ import (
 // to see the service vanish without a final line.
 func TestMain_fatalIsALogLine(t *testing.T) {
 	if os.Getenv("NOTEROOT_TEST_MAIN") == "1" {
+		os.Args = os.Args[:1] // the test flags are not noteroot commands
 		main()
 		return
 	}
