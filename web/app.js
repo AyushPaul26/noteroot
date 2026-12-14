@@ -36,6 +36,7 @@ import {
   formatTreeStatus, folderPaths, parentDir, joinPath, ancestors, isWithin,
   cleanRelPath, resolveChild, newNoteContent, baseName,
   folderChoices, displayName, renameTarget, moveTarget,
+  parseHiddenFolders, withoutHiddenFolders,
 } from '/lib/tree.js';
 import { renderTree } from '/lib/tree-view.js';
 import { applyTopbarLayout } from '/lib/topbar.js';
@@ -1562,7 +1563,9 @@ function drawTree() {
     refreshTrashSection();
   }
   drawBookmarks();
-  const displayData = treeWithoutDailyFolder(treeData);
+  const displayData = withoutHiddenFolders(
+    treeWithoutDailyFolder(treeData), parseHiddenFolders(getSetting('hiddenFolders')),
+    [current, splitOpen ? splitPath : null]);
   const totals = renderTree($("tree"), displayData, {
     current,
     splitPath: splitOpen ? splitPath : null,
@@ -7644,6 +7647,7 @@ document.addEventListener("change", (e) => {
   // The daily-notes folder name controls which folder is hidden from the
   // main tree and shown in the daily-notes section — refresh both.
   if (key === "dailyNotesFolder") globalRefresh();
+  if (key === "hiddenFolders") drawTree();
   // Trash rows carry their "deleted at" moment in a tooltip, formatted
   // with this setting — redraw so a change doesn't need a reload.
   if (key === "timezone") drawTrashList();
@@ -7738,6 +7742,7 @@ $("reset-prefs")?.addEventListener("click", () => {
   applyUserTheme(getTheme());
   applyPlacement(getPlacement());
   syncSettingsForm();
+  drawTree();
   toast("Preferences reset.");
 });
 

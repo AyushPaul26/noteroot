@@ -265,11 +265,23 @@ export const SETTINGS = {
   // sets <html lang>, but no UI strings are translated yet — English is
   // the only real choice until translations exist.
   language: { key: 'nr.language', choices: ['en'], fallback: 'en' },
+  // Comma-separated folder names the sidebar tree hides at any depth
+  // (#302). Free-text; an empty list is valid ("hide nothing"), so the
+  // fallback only applies while it was never set.
+  hiddenFolders: { key: 'nr.hiddenFolders', choices: [], fallback: 'resources, drafts', allowEmpty: true },
 };
 
 /** Current value of a registered setting (its default when unset or invalid). */
 export function getSetting(name, storage = defaultStorage()) {
   const s = SETTINGS[name];
+  if (s.allowEmpty) {
+    try {
+      const v = storage?.getItem(s.key);
+      return v == null ? s.fallback : v;
+    } catch {
+      return s.fallback;
+    }
+  }
   return readChoice(s.key, s.choices, s.fallback, storage);
 }
 
@@ -277,6 +289,11 @@ export function getSetting(name, storage = defaultStorage()) {
 export function setSetting(name, value, storage = defaultStorage()) {
   const s = SETTINGS[name];
   const str = String(value);
+  if (s.allowEmpty) {
+    const v = str.trim();
+    writeRaw(s.key, v, storage);
+    return v;
+  }
   // choices:[] means free-text — accept any non-empty string
   const v = s.choices.length === 0
     ? (str.trim() || s.fallback)

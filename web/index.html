@@ -382,6 +382,10 @@
             <span class="setting-label">Lock section order<small>When off, drag a section's title (Daily Notes, Tags, Trash) up or down to reorder it. Pins and the notebook tree always stay put.</small></span>
             <input type="checkbox" data-setting="sidebarSectionsLocked">
           </label>
+          <div class="setting">
+            <div class="setting-label">Hidden folders<small>Comma-separated folder names (not paths) the tree hides at any depth; a folder holding the open note stays. Search, links and the API still see them. Leave empty to show every folder.</small></div>
+            <input type="text" data-setting="hiddenFolders" placeholder="resources, drafts">
+          </div>
           <div id="sidebar-sections-settings" class="sidebar-sections-settings"></div>
           <p class="help-text small">Hiding a section only removes it from the sidebar; its notes, search and links keep working. The choice is saved on the server for your account, so it follows you to other devices. The trash is always shown.</p>
         </section>

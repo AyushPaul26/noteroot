@@ -43,6 +43,13 @@ and in code comments:
 - Each folder shows a **`[n]`** badge — the number of notes anywhere beneath
   it, visible even when collapsed. The line under the sidebar reads
   `N notes · M folders` for the whole notebook.
+- **Hidden folders** (Settings → Sidebar): a comma-separated list of folder
+  names (not paths) the tree hides at any depth, matched case-insensitively;
+  a folder that holds the open note stays visible, and the count line below
+  the tree covers the visible folders only. The default is
+  `resources, drafts`; an empty list shows every folder. Only the sidebar tree
+  changes: search, links and the API still see those folders. Stored per
+  browser, like the other sidebar settings.
 - **Icon and name color** are assigned by you: ⋯ (or right-click) →
   *Icon & color…*. Unset folders show 📁 / 📂 by state. *Reset* clears both.
   Decorations are stored server-side, per notebook (`GET`/`PUT

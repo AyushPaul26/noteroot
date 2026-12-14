@@ -163,3 +163,35 @@ export function moveTarget(path, isDir, destDir, newFolder = '') {
   const to = cleanRelPath(joinPath(dir, baseName(path)));
   return to.ok ? { ok: true, path: to.path, dir } : to;
 }
+
+/** Folder names from a comma-separated setting value (trimmed, lower-cased, no blanks). */
+export function parseHiddenFolders(value) {
+  return String(value ?? '')
+    .split(',')
+    .map((n) => n.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+/**
+ * Copy of the tree without folders whose name is in `names`, at any depth
+ * (sidebar display only: search, links and the API are untouched, #302).
+ * Matching is case-insensitive on the folder's own name, never on notes.
+ * A folder that holds one of the `keep` paths (the open notes) stays, so
+ * the open note never loses its row.
+ */
+export function withoutHiddenFolders(root, names, keep = []) {
+  const hidden = new Set(names);
+  if (hidden.size === 0 || !root) return root;
+  const prune = (node) => {
+    if (!node.children) return node;
+    return {
+      ...node,
+      children: node.children
+        .filter((c) => !(c.isDir
+          && hidden.has(String(c.name ?? baseName(c.path)).toLowerCase())
+          && !keep.some((k) => k && isWithin(k, c.path))))
+        .map(prune),
+    };
+  };
+  return prune(root);
+}
