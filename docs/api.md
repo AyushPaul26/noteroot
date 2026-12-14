@@ -129,6 +129,32 @@ Not on this surface, by design: folder create/move/delete (a path-qualified
 scope cannot describe a whole subtree), notebook create/rename/delete,
 token management, plugins and integrations. Those need a signed-in person.
 
+### Idempotent writes (`Idempotency-Key`, #159)
+
+Note `PUT`, `PATCH`, `DELETE` and folder `POST`, `PATCH`, `DELETE` accept an
+optional `Idempotency-Key` header (1-128 characters of `A-Z a-z 0-9 . _ : -`,
+else `400`). Without it nothing changes. Auth, the CSRF Origin/Referer check
+and the notebook breaker run before the key is looked at, so a key never
+bypasses them.
+
+- The first request with a key runs normally. When it answers 2xx, the status,
+  `Content-Type`, `ETag` and body are stored in the notebook's `state.db`
+  (the response only, never the request body; it names the note path, so an encrypted notebook ignores the key and keeps nothing).
+- The same key with the same request (method, path and query, user,
+  `If-Match`/`If-None-Match`, body) returns the stored answer, adds
+  `Idempotent-Replayed: true`, and applies nothing again: no second write, no
+  second git commit. This includes a delete replayed after the note is in the
+  trash.
+- The same key with a different request answers `422` and applies nothing.
+- A different key for a create that already happened is a new request: with
+  `If-None-Match: *` it answers `412` and overwrites nothing.
+- An answer over 64 KiB is not stored (a warning is logged), so its replay is applied again.
+- Failures (non-2xx) are not stored, so they can be retried with the same key.
+- Keys are kept for 7 days and pruned on write. After that a replay is a normal
+  request, which `If-Match` / `If-None-Match` still make safe. Keys are not
+  secrets but are never logged with note content. The retention is fixed for
+  now.
+
 ## Archive import (browser API)
 
 `POST /n/{slug}/import/archive` (#140) imports notes and their attachments

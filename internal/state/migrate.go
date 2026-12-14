@@ -68,6 +68,19 @@ var migrations = []string{
 		id      INTEGER PRIMARY KEY CHECK (id = 1),
 		done_at INTEGER NOT NULL
 	);`,
+	// First results of requests that carried an Idempotency-Key (#159,
+	// ADR 0009): a replayed key returns the stored answer instead of
+	// applying the request twice. Bounded by a retention (pruned on write).
+	`CREATE TABLE IF NOT EXISTS idempotency (
+		key          TEXT PRIMARY KEY,
+		fingerprint  TEXT NOT NULL,
+		status       INTEGER NOT NULL,
+		content_type TEXT NOT NULL,
+		etag         TEXT NOT NULL,
+		body         BLOB NOT NULL,
+		created_at   INTEGER NOT NULL
+	);
+	CREATE INDEX IF NOT EXISTS idempotency_created ON idempotency(created_at);`,
 }
 
 func Migrate(ctx context.Context, db *sql.DB) error {
