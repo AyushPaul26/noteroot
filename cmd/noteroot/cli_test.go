@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"errors"
+	"io"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -84,6 +86,79 @@ func TestDecrypt_explainsAWrongDirectory(t *testing.T) {
 		code := runDecrypt([]string{d, "--out", filepath.Join(t.TempDir(), "o")}, strings.NewReader("x\n"), func(string) string { return "" }, &so, &se)
 		if code != 1 || !strings.Contains(se.String(), "the notebook's own folder") {
 			t.Fatalf("%s: code=%d se=%q", d, code, se.String())
+		}
+	}
+}
+
+// fakeTerminal makes every reader look like a terminal whose hidden read
+// returns secret (or err), restoring the real functions afterwards.
+func fakeTerminal(t *testing.T, secret string, err error) {
+	t.Helper()
+	oldFd, oldRead := terminalFd, readHidden
+	terminalFd = func(io.Reader) (int, bool) { return 7, true }
+	readHidden = func(fd int) ([]byte, error) {
+		if fd != 7 {
+			t.Errorf("fd = %d", fd)
+		}
+		return []byte(secret), err
+	}
+	t.Cleanup(func() { terminalFd, readHidden = oldFd, oldRead })
+}
+
+func TestPromptSecret_terminalPromptsOnStderrAndReadsHidden(t *testing.T) {
+	fakeTerminal(t, "s3cret-value", nil)
+	var se bytes.Buffer
+	got := promptSecret(strings.NewReader("never read"), &se, "Password: ")
+	if got != "s3cret-value" || !strings.HasPrefix(se.String(), "Password: ") || strings.Contains(se.String(), "s3cret") {
+		t.Fatalf("got %q, stderr %q", got, se.String())
+	}
+}
+
+func TestPromptSecret_terminalReadFailureGivesEmpty(t *testing.T) {
+	fakeTerminal(t, "partial", errors.New("EOF"))
+	if got := promptSecret(strings.NewReader(""), &bytes.Buffer{}, "Password: "); got != "" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestHashPassword_hintOnlyOnATerminal(t *testing.T) {
+	var so, se bytes.Buffer
+	if code := runHashPassword(nil, strings.NewReader("correct horse battery\n"), &so, &se); code != 0 || se.Len() != 0 {
+		t.Fatalf("pipe: code=%d se=%q", code, se.String())
+	}
+	fakeTerminal(t, "correct horse battery", nil)
+	so.Reset()
+	se.Reset()
+	if code := runHashPassword(nil, strings.NewReader(""), &so, &se); code != 0 ||
+		!strings.Contains(se.String(), "NOTEROOT_LOGIN_PASSWORD_HASH") || strings.Contains(so.String()+se.String(), "correct horse") {
+		t.Fatalf("terminal: code=%d so=%q se=%q", code, so.String(), se.String())
+	}
+}
+
+func TestDecrypt_progressMessagesAndWrongPasswordHint(t *testing.T) {
+	nbDir := encryptedNotebook(t)
+	noEnv := func(string) string { return "" }
+	var so, se bytes.Buffer
+	if code := runDecrypt([]string{nbDir, "--out", filepath.Join(t.TempDir(), "o")}, strings.NewReader(cliPW+"\n"), noEnv, &so, &se); code != 0 {
+		t.Fatalf("code=%d se=%q", code, se.String())
+	}
+	for _, want := range []string{"checking the password", "password accepted", "not modified"} {
+		if !strings.Contains(se.String(), want) {
+			t.Errorf("stderr lacks %q: %q", want, se.String())
+		}
+	}
+	se.Reset()
+	if code := runDecrypt([]string{nbDir, "--out", filepath.Join(t.TempDir(), "o")}, strings.NewReader("not-the-password\n"), noEnv, &so, &se); code != 1 ||
+		!strings.Contains(se.String(), "wrong password") || !strings.Contains(se.String(), "Settings > Encryption") || strings.Contains(se.String(), "not-the-password") {
+		t.Fatalf("code=%d se=%q", code, se.String())
+	}
+}
+
+func TestDispatch_everySubcommandIsRouted(t *testing.T) {
+	for _, c := range []string{"backup-drill", "hash-password"} {
+		code, serve, _, se := dispatchCLI(c, "--bogus-flag")
+		if serve || code == 0 || se == "" {
+			t.Errorf("%s: code=%d serve=%v se=%q", c, code, serve, se)
 		}
 	}
 }

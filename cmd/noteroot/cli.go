@@ -80,20 +80,33 @@ func wantsHelp(args []string) bool {
 	return false
 }
 
+// terminalFd and readHidden are variables so tests can stand in for a
+// terminal without a pty.
+var (
+	terminalFd = func(r io.Reader) (int, bool) {
+		f, ok := r.(*os.File)
+		if !ok || !term.IsTerminal(int(f.Fd())) {
+			return 0, false
+		}
+		return int(f.Fd()), true
+	}
+	readHidden = term.ReadPassword
+)
+
 // isTerminal reports whether r is an interactive terminal, where extra
 // hints help and would only be noise in a script's output.
 func isTerminal(r io.Reader) bool {
-	f, ok := r.(*os.File)
-	return ok && term.IsTerminal(int(f.Fd()))
+	_, ok := terminalFd(r)
+	return ok
 }
 
 // promptSecret reads one line. On a terminal it first prints prompt to
 // stderr and reads without echo, so a silent wait for input never looks
 // like a hang; otherwise (a pipe or a file) it reads quietly as before.
 func promptSecret(stdin io.Reader, stderr io.Writer, prompt string) string {
-	if f, ok := stdin.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
+	if fd, ok := terminalFd(stdin); ok {
 		_, _ = fmt.Fprint(stderr, prompt)
-		b, err := term.ReadPassword(int(f.Fd()))
+		b, err := readHidden(fd)
 		_, _ = fmt.Fprintln(stderr)
 		if err != nil {
 			return ""
