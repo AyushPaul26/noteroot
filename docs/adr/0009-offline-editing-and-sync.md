@@ -1,8 +1,10 @@
 # ADR 0009 — Offline editing with an IndexedDB store and an outbox
 
-**Status:** accepted for the architecture; two parts are **proposed, pending
-owner decision**: conflict handling (#175) and the local data at rest
-mechanism (#158). Both are marked in the text. Supersedes
+**Status:** accepted for the architecture. Conflict handling: decided
+provisionally by #175 (`status: provisional`; autopilot decision, no owner
+reply was available, the owner may overturn it). The local data at rest
+mechanism (#158) is still **proposed, pending owner decision**. Both are
+marked in the text. Supersedes
 [ADR 0001](0001-no-local-first.md).
 **Date:** 2026-12
 **Issue:** #149. Epic: #148. The tickets #148 and #149 call this record
@@ -92,10 +94,10 @@ version and the per-device record counters). Stores:
 
 | Store | Key | Holds |
 | --- | --- | --- |
-| `notes` | random record id (index on `slug`; the path is inside the sealed payload, see data at rest) | `content` (markdown source), `baseSha` (sha the copy was fetched or last synced at), `baseContent` (only while the copy is dirty and the merge option below is adopted), `dirty`, `tempId` (offline-created, no server id yet), `serverId` (ULID once known), `updatedAt` |
+| `notes` | random record id (index on `slug`; the path is inside the sealed payload, see data at rest) | `content` (markdown source), `baseSha` (sha the copy was fetched or last synced at), `dirty`, `tempId` (offline-created, no server id yet), `serverId` (ULID once known), `updatedAt` |
 | `tree` | `slug` | last tree and tags snapshot, for rendering the sidebar offline (#156) |
 | `outbox` | `seq` (auto increment) | one record per pending operation (shape below) |
-| `conflicts` | `id` | unresolved conflicts with all versions involved (#154) |
+| `conflicts` | `id` | unresolved conflicts with both versions (remote and local text) until the user resolves or dismisses them (#154) |
 | `meta` | name | schema version, wrapped key record (see data at rest) |
 
 Outbox record:
@@ -190,9 +192,10 @@ overwriting it.
 - **Logging:** per the logging standard, with a correlation id per run and no
   content or tokens.
 
-### Conflict handling (#154, #175) — proposed, pending owner decision in #175
+### Conflict handling (#154, #175) — provisional decision (`status: provisional`)
 
-The strategy is **not decided**. Options in #175:
+Decided provisionally in #175 as an autopilot decision: no owner reply was
+available, and the owner may overturn it. Options considered in #175:
 
 1. **Conflict copy.** On 412 keep the remote version and save the local one
    as `<name> (conflict <date>).md`. No merge logic and nothing lost; the user
@@ -200,27 +203,43 @@ The strategy is **not decided**. Options in #175:
 2. **Three-way merge (diff3).** Base = content at the queued `baseSha`,
    local, remote; clean merges apply automatically, overlaps become
    conflicts. Needs the base stored per dirty note, a merge implementation
-   (a library or small in-house diff3; there is none in the repo today) and a
-   resolution UI.
+   and a resolution UI.
 3. **Both.** Try diff3; fall back to a conflict copy when the base is missing
    or the merge is not clean.
 
-**Recommendation: option 1 first, option 3 as an extension.** The conflict
-copy delivers the "never silently lose data" invariant with the least code
-and no new dependency, and it can ship in v1 of the engine. diff3 is then an
-additive step on top (store `baseContent`, try the merge before falling back
-to the copy), not a redesign. If #175 picks otherwise, only this section and
-the `baseContent` field change.
+**Decision (provisional): v1 is option 1, the conflict copy.** On a conflict
+the remote version is kept and the local text is saved as
+`<name> (conflict <YYYY-MM-DD>).md` next to it, plus a `conflicts` store entry
+holding both versions until the user resolves or dismisses it. No base content
+is stored in v1, so the `baseContent` field of `notes` is **not created in
+v1**; it is added with the schema upgrade when diff3 ships. Option 3 (try
+diff3 first, copy on overlap or missing base) is an additive later step,
+deferred to a version after the offline epic ships; when it is built, a small
+in-house diff3 (no new dependency) is preferred over a library. If the owner
+picks otherwise, only this section and the `baseContent` field change.
 
-Collision outcomes under the recommendation (the invariant holds for every
+**Resolution UI (v1).** Each conflict has an entry in the pending-conflicts
+list with a read-only two-pane view (remote | local). Actions:
+
+- **Keep both** (default; already done by the copy).
+- **Use local**: force overwrite, behind a confirmation.
+- **Use remote**: discard the local text after a confirmation, offering to
+  keep it as a new note.
+- **Dismiss**, available once the copy exists.
+
+Unresolved conflicts survive reloads through the `conflicts` store. The
+invariant "never silently lose data" is unchanged, and force overwrite is
+never sent by the engine.
+
+Collision outcomes under the decision (the invariant holds for every
 row: no text from either side is dropped without an explicit user choice):
 
-| Collision | Replay sees | Outcome (proposed) |
+| Collision | Replay sees | Outcome (provisional) |
 | --- | --- | --- |
 | edit-edit | 412 `currentSha` on update | Remote stays. Local text saved as a conflict copy next to it. A conflict entry records both and shows in the pending list. With diff3 adopted: merge first, copy on overlap or missing base. |
 | edit-delete (local edit, remote deleted) | 404 / note in trash | Local text recreated as a new note (conflict copy name if the path is taken); the user is told. |
 | delete-edit (local delete, remote changed) | 412 on guarded delete | The delete is **not** applied. The note stays; a conflict entry asks "delete anyway" or "keep". |
-| rename-edit (local edit, remote renamed) | 404 on the old path | Treated like edit-delete: the local text is saved as a conflict copy at the original path's name. Following the rename through the note id is an open question. |
+| rename-edit (local edit, remote renamed) | 404 on the old path | Treated like edit-delete: the local text is saved as a conflict copy at the original path's name. No id-following in v1 (provisional, #175). |
 | rename-edit (local rename, remote edit) | 412 or success | Renames do not change content, so nothing is lost: applied; a target path collision (409/412) becomes a `failed` operation shown to the user. |
 | create-create | 412 on `If-None-Match: *` | The remote note is untouched. The offline note is saved under a non-colliding name (conflict copy name) and the user is told. |
 
@@ -349,7 +368,7 @@ decision**.
   now accepted. Not a replica: no batch `/sync`, no delta protocol, no
   leader-elected full vault.
 - Divergence becomes normal, so conflict handling is part of the product, not
-  an edge case (and is the open decision of this ADR).
+  an edge case (decided provisionally in #175).
 - Notes are stored in the browser for as long as they are cached or dirty;
   the threat model (`docs/threat-model.md`) needs a browser-at-rest section
   (#158, #162).
@@ -390,7 +409,7 @@ decision**.
 | #151 | Decision 2 (chokepoint queues instead of `OfflineError`), coalescing |
 | #152 | Data model: identity (`tempId` to ULID), structural operations, folding and ordering rules |
 | #153 | Sync engine rules; Tab safety |
-| #154 | Conflict handling (blocked on #175; proposed) |
+| #154 | Conflict handling (conflict copy, resolution UI, `conflicts` store; provisional per #175) |
 | #155 | Sync engine rules (status states: pending, syncing, paused needs login, conflicts, failed); uses `state` of the outbox |
 | #156 | Exclusions (local search fallback in v1); Data model (`notes`, `tree`) |
 | #157 | Exclusions: deferred, out of v1 |
@@ -399,11 +418,11 @@ decision**.
 | #160 | Service worker upgrade safety |
 | #161 | Tested end to end across all sections (Playwright); depends on #160 |
 | #162 | Documentation (README, architecture, api, ui-guide, threat-model) of all sections |
-| #175 | Conflict handling: the decision this ADR waits for |
+| #175 | Conflict handling: decided provisionally (conflict copy in v1, diff3 later; owner may overturn) |
 
-Scope changes forced on tickets: #154 stays blocked on #175 and its
-acceptance criteria follow the owner's decision there (the three-way-merge
-criteria apply only if diff3 is adopted); #158 implements the at-rest
+Scope changes forced on tickets: #154 follows the provisional decision in
+#175 (conflict copy in v1; the three-way-merge criteria apply only when diff3
+ships later); #158 implements the at-rest
 mechanism the owner decides (proposed above), and its "optional" and "out of scope" lines are
 superseded by the owner's decision on #158; #159 is limited to
 `Idempotency-Key` handling (no change cursor); #160 changes `skipWaiting()`
@@ -411,17 +430,18 @@ behaviour; #157 is deferred.
 
 ## Open questions
 
-1. **Conflict strategy (#175):** conflict copy, diff3, or both. Proposed: copy
-   first, diff3 as an extension. Owner decision pending; blocks #154. Also
-   open there: merge library versus in-house diff3, resolution UI shape.
+1. **Conflict strategy (#175): answered provisionally.** Conflict copy in v1;
+   diff3 deferred to a version after the offline epic, in-house and without a
+   new dependency; resolution UI as described above. Autopilot decision, the
+   owner may overturn it.
 2. **At-rest mechanism (#158):** is the proposed non-extractable AES-GCM key
    in IndexedDB, wiped on sign-out, acceptable given that it does not stop a
    copy of the profile files? Is a stronger variant wanted (a passphrase
    wrapper, i.e. a key derived from a user secret, at the price of a prompt on
    every cold start)? Paths sealed (proposed) or a keyed hash of the path as
    store key? Which index fields stay in clear?
-3. **Rename-edit:** follow a remote rename through the note id, or treat as
-   edit-delete (proposed)?
+3. **Rename-edit: answered provisionally.** Treated as edit-delete in v1, no
+   id-following (autopilot decision in #175, the owner may overturn it).
 4. **Service-worker cache at rest:** sign-out already wipes the read cache.
    Should a plain-notebook delete and a session expiry without sign-out wipe
    it as well, or is that accepted as server-served content?
