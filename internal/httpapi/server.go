@@ -97,6 +97,8 @@ type Server struct {
 	reconcileGrace time.Duration
 	// notesRemote is the object store of the S3-primary note mode (#251).
 	notesRemote notesRemote
+	// migr is the recorded migration to a new store location (#253).
+	migr migrationRun
 	// storeHealth is the read-only switch of the notes store (#231).
 	storeHealth *objstore.Health
 	// probe is the last capability probe of the S3 store (#236).
@@ -436,7 +438,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 		extraConnect = append(extraConnect, o)
 	}
 	secHdrs := SecurityHeadersFor(strings.Join(extraConnect, " "))
-	h := Chain(mux, RequestID, TrustProxies(cfg.TrustedProxies), Recover(log), Log(log), s.conversionGuard, SharedArrayBuffer, secHdrs, Gzip)
+	h := Chain(mux, RequestID, TrustProxies(cfg.TrustedProxies), Recover(log), Log(log), s.conversionGuard, s.migrationGuard, SharedArrayBuffer, secHdrs, Gzip)
 	s.http = &http.Server{
 		Addr:           cfg.ListenAddr,
 		Handler:        h,
@@ -448,6 +450,7 @@ func New(cfg config.Config, log *slog.Logger, reg *notebooks.Registry) *Server {
 	s.git = map[string]*git.Flusher{}
 	s.purgeTrash()
 	s.warnVisibleKeys()
+	s.initMigration()
 	s.startStorageProbe() // first: the store marker waits for its result
 	if s.noteRemoteEnabled() {
 		// A fresh disk with an intact store comes back in the background; the

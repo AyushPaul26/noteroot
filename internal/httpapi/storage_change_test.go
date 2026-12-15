@@ -264,7 +264,7 @@ func TestStorageChange_refusals(t *testing.T) {
 		want       int
 	}{
 		"start fresh on a store": {"/api/v1/storage/change/confirm", e.body(`,"choice":"start_fresh"`), http.StatusConflict},
-		"migrate (not yet)":      {"/api/v1/storage/change/confirm", e.body(`,"choice":"migrate"`), http.StatusNotImplemented},
+		"migrate onto a store":   {"/api/v1/storage/change/confirm", e.body(`,"choice":"migrate"`), http.StatusConflict},
 		"unknown choice":         {"/api/v1/storage/change/confirm", e.body(`,"choice":"merge"`), http.StatusBadRequest},
 		"no choice":              {"/api/v1/storage/change/confirm", e.body(""), http.StatusBadRequest},
 		"bad endpoint":           {"/api/v1/storage/change", `{"endpoint":"ftp://x","bucket":"b","region":"r"}`, http.StatusBadRequest},

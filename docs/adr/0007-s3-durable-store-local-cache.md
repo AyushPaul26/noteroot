@@ -126,8 +126,19 @@ environment. A confirmed *start fresh* or *attach* is queued in
 `s3-pending.json` and applied by `config.Load` at the next start (no live store
 swap). The key fingerprint is per encrypted notebook, kept at
 `<store id>/<slug>/.key-fingerprint` (a hash of the public key check) and
-checked by attach, so the marker stays write-once. *Migrate* is #253. See
-`docs/api.md`, "Changing the storage location".
+checked by attach, so the marker stays write-once. See `docs/api.md`,
+"Changing the storage location".
+
+**Decision for #253 (migrate):** the copy runs in the background under a new
+store id, only for an empty target and a source that is this server's own
+store. Every object is read back and compared (size, sha256); progress is
+recorded per object in `s3-migration.json`, so a killed server resumes. Writes
+answer 423 (`storage_migrating`, `storage_migration_failed`,
+`storage_migrated_restart`) from the start until the owner restarts onto the
+new location or cancels, so source and copy cannot drift; a final reconcile
+pass carries over objects shipped meanwhile. The destination marker is written
+last and the switch is queued (`s3-pending.json`, choice `migrate`) only after
+the copy verified. The source is never modified or deleted.
 
 ### Rebuildable and non-rebuildable state
 

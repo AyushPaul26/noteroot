@@ -25,8 +25,17 @@ const (
 	// StoreIDFile remembers which store this server expects.
 	StoreIDFile = "s3-store-id"
 
+	// MigrationFile records a migration to a new location (#253): its plan,
+	// progress and state. It outlives restarts so a killed migration resumes.
+	MigrationFile = "s3-migration.json"
+
 	ChoiceStartFresh = "start_fresh"
 	ChoiceAttach     = "attach"
+	ChoiceMigrate    = "migrate"
+
+	MigrationRunning  = "running"
+	MigrationFailed   = "failed"
+	MigrationComplete = "complete"
 )
 
 var storeIDRe = regexp.MustCompile(`^[0-9a-f]{32}$`)
@@ -67,7 +76,7 @@ func (p Pending) validate() error {
 	if !storeIDRe.MatchString(p.StoreID) {
 		return errors.New("storecfg: invalid store id")
 	}
-	if p.Choice != ChoiceStartFresh && p.Choice != ChoiceAttach {
+	if p.Choice != ChoiceStartFresh && p.Choice != ChoiceAttach && p.Choice != ChoiceMigrate {
 		return errors.New("storecfg: invalid choice")
 	}
 	return nil
@@ -172,5 +181,83 @@ func Apply(dir string, saveID func(string) error) (bool, error) {
 	if err := saveID(p.StoreID); err != nil {
 		return false, err
 	}
+	if p.Choice == ChoiceMigrate {
+		// the migration is over once its result is the active location
+		if err := ClearMigration(dir); err != nil {
+			return false, err
+		}
+	}
 	return true, ClearPending(dir)
+}
+
+// Migration is the persisted state of a migration to a new location. The
+// destination holds the objects under DstID; the source is never changed.
+// Units are worked one at a time in order: Unit is the one in progress and
+// Cursor the last source key of it that was verified, so a restart carries on
+// after it without copying a verified object again.
+type Migration struct {
+	Dest          Location  `json:"dest"`
+	SrcID         string    `json:"srcId"`
+	DstID         string    `json:"dstId"`
+	Units         []string  `json:"units"`
+	Unit          int       `json:"unit"`
+	Cursor        string    `json:"cursor"`
+	Verified      int64     `json:"verified"`
+	VerifiedBytes int64     `json:"verifiedBytes"`
+	TotalObjects  int64     `json:"totalObjects"`
+	TotalBytes    int64     `json:"totalBytes"`
+	State         string    `json:"state"`
+	Reason        string    `json:"reason,omitempty"`
+	StartedAt     time.Time `json:"startedAt"`
+	UpdatedAt     time.Time `json:"updatedAt"`
+}
+
+func (m Migration) validate() error {
+	if err := m.Dest.Validate(); err != nil {
+		return err
+	}
+	if !storeIDRe.MatchString(m.SrcID) || !storeIDRe.MatchString(m.DstID) || m.SrcID == m.DstID {
+		return errors.New("storecfg: invalid store id in migration")
+	}
+	if m.Unit < 0 || m.Unit > len(m.Units) {
+		return errors.New("storecfg: invalid migration progress")
+	}
+	switch m.State {
+	case MigrationRunning, MigrationFailed, MigrationComplete:
+	default:
+		return errors.New("storecfg: invalid migration state")
+	}
+	return nil
+}
+
+// WriteMigration saves the migration atomically (the file is the record
+// resume relies on).
+func WriteMigration(dir string, m Migration) error {
+	m.UpdatedAt = time.Now().UTC()
+	if err := m.validate(); err != nil {
+		return err
+	}
+	return writeJSON(filepath.Join(dir, MigrationFile), m)
+}
+
+// ReadMigration returns the recorded migration, if any.
+func ReadMigration(dir string) (Migration, bool, error) {
+	var m Migration
+	ok, err := readJSON(filepath.Join(dir, MigrationFile), &m)
+	if err != nil || !ok {
+		return Migration{}, false, err
+	}
+	if err := m.validate(); err != nil {
+		return Migration{}, false, err
+	}
+	return m, true, nil
+}
+
+// ClearMigration forgets the migration (cancelled, or applied).
+func ClearMigration(dir string) error {
+	err := os.Remove(filepath.Join(dir, MigrationFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
 }

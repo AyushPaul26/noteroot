@@ -122,3 +122,73 @@ func TestApplyKeepsTheActiveLocationWhenTheLocationFileCannotBeWritten(t *testin
 		t.Fatal("pending lost")
 	}
 }
+
+func validMigration() Migration {
+	return Migration{
+		Dest:  Location{Endpoint: "http://new.example", Bucket: "b", Region: "r"},
+		SrcID: "0000000000000000000000000000000a", DstID: "0000000000000000000000000000000b",
+		Units: []string{"p:work"}, State: MigrationRunning,
+	}
+}
+
+func TestMigration_roundTripsAndClears(t *testing.T) {
+	dir := t.TempDir()
+	if _, ok, err := ReadMigration(dir); ok || err != nil {
+		t.Fatalf("%v %v", ok, err)
+	}
+	m := validMigration()
+	m.Cursor, m.Verified = "k", 3
+	if err := WriteMigration(dir, m); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := ReadMigration(dir)
+	if err != nil || !ok || got.Cursor != "k" || got.Verified != 3 || got.UpdatedAt.IsZero() {
+		t.Fatalf("%+v %v %v", got, ok, err)
+	}
+	if err := ClearMigration(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := ClearMigration(dir); err != nil {
+		t.Fatal("clearing twice must be fine")
+	}
+	if _, ok, _ := ReadMigration(dir); ok {
+		t.Fatal("still there")
+	}
+}
+
+func TestMigration_rejectsInvalidRecords(t *testing.T) {
+	bad := []func(*Migration){
+		func(m *Migration) { m.State = "x" },
+		func(m *Migration) { m.DstID = m.SrcID },
+		func(m *Migration) { m.SrcID = "short" },
+		func(m *Migration) { m.Unit = 5 },
+		func(m *Migration) { m.Dest.Bucket = "" },
+	}
+	for i, f := range bad {
+		m := validMigration()
+		f(&m)
+		if err := WriteMigration(t.TempDir(), m); err == nil {
+			t.Errorf("case %d accepted", i)
+		}
+	}
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, MigrationFile), []byte("{"), 0o600)
+	if _, _, err := ReadMigration(dir); err == nil {
+		t.Fatal("garbage accepted")
+	}
+}
+
+func TestApply_aMigrationEndsWhenItsResultBecomesActive(t *testing.T) {
+	dir := t.TempDir()
+	m := validMigration()
+	m.State = MigrationComplete
+	_ = WriteMigration(dir, m)
+	_ = WritePending(dir, Pending{Location: m.Dest, StoreID: m.DstID, Choice: ChoiceMigrate})
+	var saved string
+	if ok, err := Apply(dir, func(id string) error { saved = id; return nil }); !ok || err != nil || saved != m.DstID {
+		t.Fatalf("%v %v %q", ok, err, saved)
+	}
+	if _, ok, _ := ReadMigration(dir); ok {
+		t.Fatal("the migration record outlived the switch")
+	}
+}

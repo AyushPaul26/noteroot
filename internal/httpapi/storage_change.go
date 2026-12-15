@@ -17,6 +17,7 @@ import (
 	"noteroot/internal/notebooks"
 	"noteroot/internal/objstore"
 	"noteroot/internal/storecfg"
+	"noteroot/internal/storemigrate"
 )
 
 // Changing the object store location (#252, ADR 0007). Nothing is applied
@@ -207,6 +208,8 @@ type changeOption struct {
 	Choice    string `json:"choice"`
 	Available bool   `json:"available"`
 	Reason    string `json:"reason,omitempty"`
+	// Plan is what a migration would copy (migrate only).
+	Plan *storemigrate.Plan `json:"plan,omitempty"`
 }
 
 func decodeChange(w http.ResponseWriter, r *http.Request) (changeRequest, bool) {
@@ -308,8 +311,10 @@ func (s *Server) checkStorageChange(w http.ResponseWriter, r *http.Request) {
 		s.storageChangeFailed(w, r, err)
 		return
 	}
+	mig, plan := s.migrateOption(ctx, in)
+	mig.Plan = plan
 	opts := []changeOption{
-		{Choice: "migrate", Reason: "Migration is not available yet (#253)."},
+		mig,
 		{Choice: "start_fresh", Available: in.State == objstore.StateEmpty},
 		{Choice: "attach"},
 	}
@@ -345,12 +350,11 @@ func (s *Server) confirmStorageChange(w http.ResponseWriter, r *http.Request) {
 	}
 	switch req.Choice {
 	case "migrate":
-		writeJSON(w, http.StatusNotImplemented, map[string]string{
-			"error": "migration is not available yet", "code": "migrate_unavailable"})
+		s.startMigrationConfirmed(w, r, req)
 		return
 	case "start_fresh", "attach":
 	default:
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "choice must be start_fresh or attach"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "choice must be migrate, start_fresh or attach"})
 		return
 	}
 	st, ok := s.openCandidate(w, r, req)
@@ -428,6 +432,9 @@ func (s *Server) storageChangeStatus(w http.ResponseWriter, r *http.Request) {
 	if ok {
 		out["choice"] = p.Choice
 	}
+	if m, busy := s.migrationSnapshot(); busy {
+		out["migration"] = migrationProgress(m)
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -436,6 +443,10 @@ func (s *Server) storageChangeStatus(w http.ResponseWriter, r *http.Request) {
 func (s *Server) cancelStorageChange(w http.ResponseWriter, r *http.Request) {
 	storageChangeMu.Lock()
 	defer storageChangeMu.Unlock()
+	if err := s.cancelMigration(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "the migration could not be cancelled"})
+		return
+	}
 	if err := storecfg.ClearPending(s.cfg.DataDir); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "the pending change could not be removed"})
 		return

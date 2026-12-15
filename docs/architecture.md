@@ -1334,6 +1334,15 @@ and `internal/httpapi/storage_change.go`. A check reads only; a confirmed choice
 is queued and applied by `config.Load` at the next start. The old location is
 never modified. See `docs/api.md`.
 
+Migrating the store (#253): `internal/storemigrate` (`BuildPlan`, `Start`,
+`Run`: resumable copy with per-object read-back sha256 verification, a
+reconcile pass, the destination marker last, then the pending change),
+`storecfg.Migration` (`s3-migration.json`) and
+`internal/httpapi/storage_migrate.go` (the `migrationGuard` middleware that
+answers 423 to writes, resume at start in `initMigration`, cancel through the
+change route's `DELETE`). The source is only read. See `docs/api.md` and
+ADR 0007.
+
 **Object-store interface (#226, `internal/objstore`).** `objstore.Store` is the
 portable S3 subset: `Put` (atomic, exact size), `Get`, `Head`, `Delete`
 (missing is not an error) and a paged `List(prefix, token, limit)`. Keys are
@@ -1420,8 +1429,8 @@ HTTP: these refusals answer `423` with `{"error", "code"}`, `code` being
 endpoint or key. WARN log `storage refused` with `code` and `request_id`.
 The server calls `Resolve` today only for offsite backup shipping (#267, §11),
 which remembers the id in `s3-store-id` in the data directory; the note storage
-wiring (#251, opt-in) reads the same file. The config-change flow (migrate / start fresh / attach) is #228 parts
-b and c, not done.
+wiring (#251, opt-in) reads the same file. The config-change flow is #252 (start fresh, attach) and #253 (migrate);
+see "Changing the location" above.
 
 **Vault write path (#246, `internal/vault/remote.go`).** `vault.Remote{Store,
 Keys objstore.Keyspace, Timeout}` and `(*Vault).WithRemote(ctx, *Remote) *Vault`
