@@ -12,6 +12,14 @@ beforeEach(() => {
 });
 
 describe('formDialog', () => {
+  test('a message with line breaks shows one short paragraph per line', async () => {
+    const p = formDialog({ title: 'T', message: 'First sentence.\nSecond sentence.', fields: [] });
+    const lines = [...document.querySelectorAll('.dialog-message')].map((e) => e.textContent);
+    expect(lines).toEqual(['First sentence.', 'Second sentence.']);
+    $q('button[type=button]').click();
+    await p;
+  });
+
   test('submits trimmed text values, checkbox booleans and colors', async () => {
     const p = formDialog({
       title: 'T', message: 'msg', okLabel: 'Go',

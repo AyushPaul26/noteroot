@@ -591,6 +591,13 @@ operates the bucket; encrypting hides the names and folders, approximate sizes
 stay visible. Encrypted notebook with plain names: use *Hide file names* to
 hide names and folders (when locked: unlock first).
 
+Choosing a locked encrypted notebook in the notebook dropdown opens the *Unlock
+encrypted notebook* dialog at once, every time you choose it (also after you
+cancelled it before). Its message is written as short lines, one sentence each
+("This notebook is encrypted on the server." / "Enter its password to open it.",
+and "Wrong password." / "Try again." after a wrong try). Any dialog message that
+contains line breaks is shown the same way, one line per paragraph.
+
 - **Cancel run** (#278) appears while a conversion is going. It stops the run
   (the job text then reads "canceled. Resume to finish."); the pending marker
   stays, so *Resume* finishes it later, and writes are allowed again in the

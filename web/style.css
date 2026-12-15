@@ -1051,6 +1051,9 @@ body.offline .online-dot { background: var(--danger); }
 .setting.switch input[type="checkbox"]:checked::after { transform: translateX(16px); }
 .help-text { font-size: 13px; color: var(--muted); margin: 4px 0 12px; }
 .help-text.small { margin-top: 8px; font-size: 12px; }
+/* Lines of one dialog message sit close together; the gap is kept after the last one. */
+.dialog-form .dialog-message { margin-top: 0; }
+.dialog-form .dialog-message:has(+ .dialog-message) { margin-bottom: 2px; }
 .radio-group { display: flex; flex-direction: column; gap: 4px; }
 .radio-group label { display: flex; align-items: center; gap: 10px; cursor: pointer; padding: 7px 10px; border-radius: var(--radius); border: 1px solid transparent; font-size: 14px; }
 .radio-group label:hover { background: var(--hover); }

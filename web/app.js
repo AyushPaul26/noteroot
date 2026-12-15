@@ -3034,6 +3034,9 @@ async function refreshNotebookList(selectSlug) {
 async function switchNotebook(s) {
   if (s === slug) return;
   await flushEditor();
+  // Picking an encrypted notebook always asks for its password again,
+  // even when the dialog was cancelled the last time.
+  encryptionPrompted = "";
   await loadTree(s);
 }
 
@@ -6437,7 +6440,9 @@ async function promptEncryptionUnlockOnce() {
   for (;;) {
     const values = await formDialog({
       title: "Unlock encrypted notebook",
-      message: problem ? `${problem} Try again.` : "This notebook is encrypted on the server. Enter its password to open it.",
+      message: problem
+        ? `${problem}\nTry again.`
+        : "This notebook is encrypted on the server.\nEnter its password to open it.",
       fields: [{ name: "password", label: "Password", type: "password" }],
       okLabel: "Unlock",
     });

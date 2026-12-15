@@ -250,13 +250,36 @@ test('E7: a wrong password keeps the notebook locked, the right one opens it', a
   // Opening a locked notebook asks for the password straight away.
   await expect(dialog(page)).toContainText('Unlock encrypted notebook');
   await submitDialog(page, { password: 'definitely wrong' });
-  await expect(dialog(page)).toContainText('Wrong password. Try again.');
+  await expect(dialog(page).locator('.dialog-message')).toHaveText(['Wrong password.', 'Try again.']);
   expect((await status()).locked).toBe(true);
   await submitDialog(page, { password: PASSWORD });
   await expect(page.locator('#toast')).toContainText('Unlocked');
   expect((await status()).locked).toBe(false);
   await page.locator('#tree [data-path="plain.md"]').click();
   await expect(page.locator('#note')).toContainText(MARKER);
+});
+
+test('E7b: choosing an encrypted notebook in the dropdown asks for its password, every time', async ({ page }) => {
+  expect((await api('encryption/lock')).ok).toBe(true);
+  const made = await fetch(`${BASE}/api/v1/notebooks`, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ slug: 'plainnb', name: 'Plain' }) });
+  expect(made.ok).toBe(true);
+  await openApp(page);
+  await expect(dialog(page)).toContainText('Unlock encrypted notebook');
+  // Short lines, one sentence each, not one long paragraph.
+  const lines = await dialog(page).locator('.dialog-message').allTextContents();
+  expect(lines).toEqual(['This notebook is encrypted on the server.', 'Enter its password to open it.']);
+  await dialog(page).locator('button', { hasText: 'Cancel' }).click();
+  await expect(dialog(page)).toBeHidden();
+  // Leave and come back: the dialog opens again without any other action.
+  await page.selectOption('#notebooks', 'plainnb');
+  await expect(dialog(page)).toBeHidden();
+  await page.selectOption('#notebooks', SLUG);
+  await expect(dialog(page)).toContainText('Unlock encrypted notebook');
+  await submitDialog(page, { password: 'definitely wrong' });
+  await expect(dialog(page).locator('.dialog-message')).toHaveText(['Wrong password.', 'Try again.']);
+  await submitDialog(page, { password: PASSWORD });
+  await expect(page.locator('#toast')).toContainText('Unlocked');
+  await fetch(`${BASE}/api/v1/notebooks/plainnb`, { method: 'DELETE', headers: JSON_HEADERS });
 });
 
 test('E12: after a server restart the notebook is locked again and unlocks with the password', async ({ page }) => {

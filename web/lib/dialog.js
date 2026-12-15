@@ -90,7 +90,11 @@ export function formDialog(o, doc = document) {
 
     const form = el(doc, 'form', 'modal-body dialog-form');
     form.noValidate = true;
-    if (message) form.append(el(doc, 'p', 'help-text dialog-message', message));
+    // One paragraph per line, so a message made of several sentences is
+    // written as short lines instead of one long block.
+    for (const line of String(message ?? '').split('\n')) {
+      if (line) form.append(el(doc, 'p', 'help-text dialog-message', line));
+    }
     if (extra) form.append(extra);
 
     const inputs = {};
