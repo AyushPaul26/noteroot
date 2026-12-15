@@ -54,6 +54,10 @@ import { renderTopbarSettings } from '/lib/topbar-settings.js';
 import { applySidebarVisibility, renderSidebarVisibility } from '/lib/sidebar-visibility.js';
 import { createStorageStatus, recovered, STORAGE_BANNER_TEXT } from '/lib/storage-status.js';
 import { renderCapabilities } from '/lib/storage-capabilities.js';
+import {
+  checkStorageChange, confirmStorageChange, readStorageChange, cancelStorageChange,
+  renderChangeOptions,
+} from '/lib/storage-change.js';
 import { noteActionItems, renderSearchResults, debounce } from '/lib/mobile.js';
 import { formDialog, confirmDialog, infoDialog, showMenu } from '/lib/dialog.js';
 import {
@@ -7553,6 +7557,57 @@ $("probe-s3")?.addEventListener("click", async (e) => {
     btn.disabled = false;
   }
 });
+
+// Change the object store location (#252): check, then confirm one choice.
+function storageChangeLocation() {
+  return {
+    endpoint: $("sc-endpoint").value.trim(),
+    bucket: $("sc-bucket").value.trim(),
+    region: $("sc-region").value.trim(),
+    pathStyle: $("sc-pathstyle").checked,
+  };
+}
+
+async function refreshStorageChangePending() {
+  const box = $("storage-change-pending");
+  if (!box) return;
+  const st = await readStorageChange().catch(() => null);
+  box.hidden = !st?.pending;
+  $("sc-cancel").hidden = !st?.pending;
+  if (st?.pending) box.textContent = `A change (${st.choice}) is queued and takes effect when NoteRoot restarts.`;
+}
+
+$("sc-check")?.addEventListener("click", async () => {
+  const result = $("sc-result");
+  result.textContent = "Checking…";
+  renderChangeOptions($("sc-options"), null, () => {});
+  try {
+    const loc = storageChangeLocation();
+    const answer = await checkStorageChange(loc);
+    result.textContent = "";
+    renderChangeOptions($("sc-options"), answer, async (choice) => {
+      result.textContent = "Applying…";
+      try {
+        const done = await confirmStorageChange(loc, choice);
+        renderChangeOptions($("sc-options"), null, () => {});
+        result.textContent = done.message;
+        refreshStorageChangePending();
+      } catch (err) {
+        result.textContent = `Not applied: ${err.message}`;
+      }
+    });
+  } catch (err) {
+    result.textContent = `Check failed: ${err.message}`;
+  }
+});
+
+$("sc-cancel")?.addEventListener("click", async () => {
+  await cancelStorageChange().catch(() => {});
+  $("sc-result").textContent = "The queued change was cancelled; the current location stays.";
+  refreshStorageChangePending();
+});
+
+refreshStorageChangePending();
 
 function humanBytes(n) {
   if (!Number.isFinite(n) || n < 0) return "—";

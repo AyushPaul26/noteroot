@@ -64,6 +64,7 @@ const STATIC_ASSETS = [
   "/lib/sidebar-visibility.js",
   "/lib/stats.js",
   "/lib/storage-capabilities.js",
+  "/lib/storage-change.js",
   "/lib/storage-status.js",
   "/lib/table-dialog.js",
   "/lib/table-tools.js",

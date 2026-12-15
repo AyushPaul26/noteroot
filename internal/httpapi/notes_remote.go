@@ -66,6 +66,11 @@ func (s *Server) remoteStore(ctx context.Context) (objstore.Store, string, error
 		return nil, "", err
 	}
 	s.storeHealth.Report(nil)
+	// Record each encrypted notebook's key fingerprint once, so a later
+	// attach (#252) can tell whether a location holds the right keys.
+	fctx, fcancel := context.WithTimeout(ctx, objstore.DefaultWriteTimeout)
+	s.putFingerprints(fctx, st, m.StoreID)
+	fcancel()
 	st = objstore.WithHealth(st, s.storeHealth) // every call from now on reports, this first one too
 	s.notesRemote.store, s.notesRemote.id = st, m.StoreID
 	return st, m.StoreID, nil

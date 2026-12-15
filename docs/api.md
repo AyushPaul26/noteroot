@@ -622,6 +622,26 @@ platform.db (#230), cache eviction. Without the opt-in none of this applies.
 
 The note rename (PATCH note, session and bearer) and the folder rename (PATCH folder): a plain notebook rename puts the new object under the new key first, then renames locally, then deletes the old key. A failed put changes nothing; a failed local rename drops the new key; a failed delete of the old key is logged at WARN ("stale object after rename") and not returned (the reconcile pass of #275 removes it). A folder rename does the same for every note: the cache is warmed first, each file is copied, all new objects are dropped on any failure, and the old ones are removed after the local rename. A single note rename also fills a cache that is not marked complete first (as the folder rename does), so a name taken only in the store is a conflict (409); a cache marked complete is trusted and makes no store request. A note present only in the store is fetched before its rename. Opaque layout: ids do not change so no object moves, but each renamed note's sealed header is re-sealed with the new name and put to the store before the name index saves; a failure restores the previous object. With the opt-in a store failure answers `503`, `504` or `502` and the note or folder stays where it was.
 
+### Changing the storage location (#252)
+
+Browser API (needs a signed-in person). Credentials are never sent: the candidate location is dialled with the server's `NOTEROOT_S3_ACCESS_KEY` and `NOTEROOT_S3_SECRET_KEY`. A body is `{"endpoint","bucket","region","pathStyle"}`.
+
+| Method | Path | Effect |
+|---|---|---|
+| `POST` | `/api/v1/storage/change` | Read-only check. Answers `{"state","options":[{"choice","available","reason"}],"location","current"}`. `state` is `empty`, `data` (objects, no marker), `same`, `other` (another store), `corrupt` or `unsupported`. Nothing is written or queued. |
+| `POST` | `/api/v1/storage/change/confirm` | Body plus `"choice"`: `start_fresh` or `attach`. Queues the switch and answers `{"restartRequired":true,"message"}`. `migrate` answers `501` until #253. |
+| `GET` | `/api/v1/storage/change` | `{"pending","choice","location","current"}`. |
+| `DELETE` | `/api/v1/storage/change` | Cancels a queued change; the current location stays. |
+
+- **Start fresh** needs a location with no objects at all. It creates a new store id and marker there; the previous location's objects and marker are not touched, and the answer says so. Otherwise `409`.
+- **Attach** adopts the marker already at the location without modifying it. It is refused (`409`, with `problems`) when an encrypted notebook's own key does not match the fingerprint recorded in the location (`<store id>/<slug>/.key-fingerprint`, a hash of the public key check, never key material), or when a notebook that has notes here has none there.
+- The switch happens at the next start: `config.Load` applies the queued change (`s3-pending.json` in the data directory) into `s3-location.json` and the expected store id. A broken file stops the start.
+- Start-check refusals (`423`, codes `store_mismatch`, `marker_missing`, `marker_corrupt`, `marker_unsupported`) now also carry `"options":["migrate","start_fresh","attach"]` and `"change":"/api/v1/storage/change"`.
+- **Which endpoints may be dialled.** The candidate is contacted with the server's S3 credentials, so the endpoint must be the configured one (another bucket there) or listed in `NOTEROOT_S3_CHANGE_ENDPOINTS` (comma separated); anything else is `403 endpoint_not_allowed` before any request leaves. Answers never name the current or the candidate endpoint or bucket.
+- **Failure leaves nothing behind.** If start fresh cannot record its fingerprints or queue the change, the marker and fingerprints it just wrote are removed again, so the location is empty and the call can be repeated.
+- **Undoing a completed switch.** After the restart `s3-location.json` in the data directory overrides the environment's endpoint, bucket and region; remove it (and set the environment) to go back. A notebook encrypted after the store was first opened records no fingerprint, so attach refuses it with a message until one is recorded (a known limit).
+- Errors never contain a credential, endpoint or presigned URL: `502`, `503` or `504` with a classified `reason`; `409 storage_not_configured` when no credentials are set; `409 same_location`.
+
 ### Storage status and read-only notes (#231)
 
 

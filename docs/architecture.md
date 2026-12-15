@@ -1328,6 +1328,12 @@ history shipped as bundles, store identity marker). See
 [ADR 0007](adr/0007-s3-durable-store-local-cache.md) (#225); implementation
 in #226-#233. Today only attachment blobs can be S3-backed (§6).
 
+Changing the location (#252): `internal/objstore/change.go` (`Inspect`,
+`StartFresh`, `Attach`), `internal/storecfg` (pending and active location files)
+and `internal/httpapi/storage_change.go`. A check reads only; a confirmed choice
+is queued and applied by `config.Load` at the next start. The old location is
+never modified. See `docs/api.md`.
+
 **Object-store interface (#226, `internal/objstore`).** `objstore.Store` is the
 portable S3 subset: `Put` (atomic, exact size), `Get`, `Head`, `Delete`
 (missing is not an error) and a paged `List(prefix, token, limit)`. Keys are

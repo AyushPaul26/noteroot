@@ -120,6 +120,15 @@ cache and is shipped to S3 as incremental `git bundle`s:
 - The old location is never deleted automatically; the UI says what remains.
 - Divergent histories are never auto-merged.
 
+**Decision for #252 (owner chose option 2, 0.4.0):** the change flow is
+env-driven and API-only plus a minimal Settings dialog. Credentials stay in the
+environment. A confirmed *start fresh* or *attach* is queued in
+`s3-pending.json` and applied by `config.Load` at the next start (no live store
+swap). The key fingerprint is per encrypted notebook, kept at
+`<store id>/<slug>/.key-fingerprint` (a hash of the public key check) and
+checked by attach, so the marker stays write-once. *Migrate* is #253. See
+`docs/api.md`, "Changing the storage location".
+
 ### Rebuildable and non-rebuildable state
 
 | State | Handling |

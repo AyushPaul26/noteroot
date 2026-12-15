@@ -314,7 +314,7 @@ func (s *Server) vaultError(w http.ResponseWriter, r *http.Request, err error) {
 		// may name a bucket or an endpoint.
 		s.log.Warn("storage refused", "code", code, "method", r.Method,
 			"request_id", requestIDFrom(r.Context()))
-		writeJSON(w, http.StatusLocked, map[string]string{"error": msg, "code": code})
+		writeJSON(w, http.StatusLocked, storeRefusalBody(code, msg))
 		return
 	}
 	if !isSentinel(err) {

@@ -15,6 +15,7 @@ import (
 	"noteroot/internal/objstore"
 	objs3 "noteroot/internal/objstore/s3"
 	"noteroot/internal/resources"
+	"noteroot/internal/storecfg"
 )
 
 // Offsite shipping statuses. "ok" and "failed" come from backup.ShipOffsite;
@@ -31,7 +32,7 @@ const (
 // storeIDFile remembers, in the data directory, which object store this
 // server expects (#228). The note storage wiring (#251) reads the same file,
 // so backups and notes can never refer to different stores.
-const storeIDFile = "s3-store-id"
+const storeIDFile = storecfg.StoreIDFile
 
 // OffsiteStatus is the last offsite shipment of one notebook's scheduled
 // backup. It holds counts and reason codes only: no key, URL, bucket,
@@ -99,13 +100,19 @@ type offsiteBackend struct {
 // openOffsiteStore builds the S3 compatible client from the existing
 // NOTEROOT_S3_* settings.
 func (s *Server) openOffsiteStore() (objstore.Store, error) {
+	return s.openStoreAt(storecfg.Location{Endpoint: s.cfg.S3Endpoint, Bucket: s.cfg.S3Bucket,
+		Region: s.cfg.S3Region, PathStyle: s.cfg.S3PathStyle})
+}
+
+// openStoreAt opens the object store at loc with the configured credentials.
+func (s *Server) openStoreAt(loc storecfg.Location) (objstore.Store, error) {
 	st, err := resources.NewS3Store(resources.S3Config{
-		Endpoint:  s.cfg.S3Endpoint,
-		Bucket:    s.cfg.S3Bucket,
-		Region:    s.cfg.S3Region,
+		Endpoint:  loc.Endpoint,
+		Bucket:    loc.Bucket,
+		Region:    loc.Region,
 		AccessKey: s.cfg.S3AccessKey,
 		SecretKey: s.cfg.S3SecretKey,
-		PathStyle: s.cfg.S3PathStyle,
+		PathStyle: loc.PathStyle,
 		SSE:       s.cfg.S3SSE,
 		SSEKeyID:  s.cfg.S3SSEKeyID,
 		Transport: s.transport,

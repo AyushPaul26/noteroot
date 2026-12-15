@@ -759,6 +759,16 @@
           <p class="help-text"><strong>Upload limit:</strong> a server-wide cap, applied to each notebook separately. It is not set here: put
             <code>NOTEROOT_QUOTA_BYTES=1073741824</code> (1 GiB; <code>0</code> or unset means no limit) in the server's environment — for Docker,
             the <code>environment:</code> list in <code>deploy/compose.yaml</code> — and restart noteroot. Once a notebook is full, uploads are refused.</p>
+          <h4>Object storage location</h4>
+          <p class="help-text">Point NoteRoot at another S3 location. Checking only reads it. Nothing changes until you pick start fresh or attach, and then only after a restart; the previous location is never touched or deleted. Credentials stay in the server's environment.</p>
+          <div id="storage-change-pending" class="help-text" hidden></div>
+          <div class="setting"><div class="setting-label">Endpoint</div><input type="text" id="sc-endpoint" placeholder="https://s3.example.com"></div>
+          <div class="setting"><div class="setting-label">Bucket</div><input type="text" id="sc-bucket"></div>
+          <div class="setting"><div class="setting-label">Region</div><input type="text" id="sc-region" placeholder="us-east-1"></div>
+          <label class="setting switch"><span class="setting-label">Path-style addressing</span><input type="checkbox" id="sc-pathstyle"></label>
+          <div class="setting setting--spaced"><button id="sc-check" class="btn" type="button">Check location</button> <button id="sc-cancel" class="btn" type="button" hidden>Cancel queued change</button></div>
+          <div id="sc-options"></div>
+          <p id="sc-result" class="help-text" role="status"></p>
         </section>
 
         <section class="settings-section" id="set-about">

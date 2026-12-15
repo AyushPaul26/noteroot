@@ -77,9 +77,12 @@ func TestVaultError_storeIdentityRefusalsAre423WithStableCodes(t *testing.T) {
 			if rec.Code != http.StatusLocked {
 				t.Fatalf("status = %d, want 423", rec.Code)
 			}
-			var body map[string]string
+			var body map[string]any
 			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 				t.Fatal(err)
+			}
+			if body["change"] != "/api/v1/storage/change" || len(body["options"].([]any)) != 3 {
+				t.Errorf("no choices in the refusal: %v", body)
 			}
 			if body["code"] != tc.code || body["error"] == "" {
 				t.Errorf("body = %v", body)

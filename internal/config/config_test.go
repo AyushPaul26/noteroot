@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"noteroot/internal/storecfg"
 )
 
 func setenv(t *testing.T, key, val string) {
@@ -604,5 +606,67 @@ func TestLoad_s3HealthSettingsHaveDefaultsAndCanBeSet(t *testing.T) {
 	cfg, err = Load()
 	if err != nil || cfg.S3FailAfter != 7 || cfg.S3RecoverAfter != 4 || cfg.S3ProbeSeconds != 30 {
 		t.Fatalf("set: %+v %v", cfg, err)
+	}
+}
+
+func TestLoad_ownerChosenStorageLocationOverridesTheEnvironment(t *testing.T) {
+	dir := t.TempDir()
+	setenv(t, "NOTEROOT_DATA_DIR", dir)
+	setenv(t, "NOTEROOT_S3_ENDPOINT", "https://old.example.com")
+	setenv(t, "NOTEROOT_S3_BUCKET", "old")
+	setenv(t, "NOTEROOT_S3_REGION", "us-east-1")
+	setenv(t, "NOTEROOT_S3_ACCESS_KEY", "AKID")
+	setenv(t, "NOTEROOT_S3_SECRET_KEY", "SECRET")
+	id := "0123456789abcdef0123456789abcdef"
+	err := storecfg.WritePending(dir, storecfg.Pending{
+		Location: storecfg.Location{Endpoint: "https://new.example.com", Bucket: "new", Region: "eu-west-1", PathStyle: true},
+		StoreID:  id, Choice: storecfg.ChoiceAttach,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.S3Endpoint != "https://new.example.com" || cfg.S3Bucket != "new" || cfg.S3Region != "eu-west-1" || !cfg.S3PathStyle {
+		t.Fatalf("location not applied: %q %q %q %v", cfg.S3Endpoint, cfg.S3Bucket, cfg.S3Region, cfg.S3PathStyle)
+	}
+	if cfg.S3AccessKey != "AKID" {
+		t.Error("credentials must stay from the environment")
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, storecfg.StoreIDFile)); string(b) != id+"\n" {
+		t.Fatalf("store id file = %q", b)
+	}
+	// Second start: no pending file, the location file still applies.
+	if _, ok, _ := storecfg.ReadPending(dir); ok {
+		t.Fatal("pending kept")
+	}
+	cfg2, err := Load()
+	if err != nil || cfg2.S3Bucket != "new" {
+		t.Fatalf("second load: %v %q", err, cfg2.S3Bucket)
+	}
+}
+
+func TestLoad_brokenStorageChangeFileFailsTheStart(t *testing.T) {
+	dir := t.TempDir()
+	setenv(t, "NOTEROOT_DATA_DIR", dir)
+	if err := os.WriteFile(filepath.Join(dir, storecfg.PendingFile), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(); err == nil {
+		t.Fatal("a broken pending file was ignored")
+	}
+}
+
+func TestLoad_changeEndpointsAreListedAndTrimmed(t *testing.T) {
+	setenv(t, "NOTEROOT_DATA_DIR", t.TempDir())
+	setenv(t, "NOTEROOT_S3_CHANGE_ENDPOINTS", " https://a.example.com/ ,, http://10.0.0.5:9000 ")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.S3ChangeEndpoints) != 2 || cfg.S3ChangeEndpoints[0] != "https://a.example.com" || cfg.S3ChangeEndpoints[1] != "http://10.0.0.5:9000" {
+		t.Fatalf("%q", cfg.S3ChangeEndpoints)
 	}
 }

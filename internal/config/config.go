@@ -6,9 +6,13 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+
+	"noteroot/internal/objstore"
+	"noteroot/internal/storecfg"
 )
 
 type AuthMode string
@@ -52,6 +56,11 @@ type Config struct {
 	S3AccessKey string
 	S3SecretKey string
 	S3PathStyle bool
+	// S3ChangeEndpoints lists the extra endpoints the storage change flow
+	// (#252) may dial besides the configured one (NOTEROOT_S3_CHANGE_ENDPOINTS,
+	// comma separated). The candidate is dialled with the server's S3
+	// credentials, so it must never be an address a user merely typed.
+	S3ChangeEndpoints []string
 	// S3PresignTTL is how long presigned upload/read URLs live.
 	// 0 = default (15 minutes).
 	S3PresignTTL string
@@ -210,16 +219,17 @@ func Load() (Config, error) {
 		AuthMode:     AuthMode(env("NOTEROOT_AUTH_MODE", string(AuthForward))),
 		PublicOrigin: env("NOTEROOT_PUBLIC_ORIGIN", ""),
 
-		S3Endpoint:   env("NOTEROOT_S3_ENDPOINT", ""),
-		S3Bucket:     env("NOTEROOT_S3_BUCKET", ""),
-		S3Region:     env("NOTEROOT_S3_REGION", ""),
-		S3AccessKey:  env("NOTEROOT_S3_ACCESS_KEY", ""),
-		S3SecretKey:  env("NOTEROOT_S3_SECRET_KEY", ""),
-		S3PathStyle:  envBool("NOTEROOT_S3_PATH_STYLE", false),
-		S3PresignTTL: env("NOTEROOT_S3_PRESIGN_TTL", ""),
-		S3SSE:        env("NOTEROOT_S3_SSE", ""),
-		S3SSEKeyID:   env("NOTEROOT_S3_SSE_KEY_ID", ""),
-		S3Notes:      envBool("NOTEROOT_S3_NOTES", false),
+		S3Endpoint:        env("NOTEROOT_S3_ENDPOINT", ""),
+		S3Bucket:          env("NOTEROOT_S3_BUCKET", ""),
+		S3Region:          env("NOTEROOT_S3_REGION", ""),
+		S3AccessKey:       env("NOTEROOT_S3_ACCESS_KEY", ""),
+		S3SecretKey:       env("NOTEROOT_S3_SECRET_KEY", ""),
+		S3PathStyle:       envBool("NOTEROOT_S3_PATH_STYLE", false),
+		S3ChangeEndpoints: splitList(env("NOTEROOT_S3_CHANGE_ENDPOINTS", "")),
+		S3PresignTTL:      env("NOTEROOT_S3_PRESIGN_TTL", ""),
+		S3SSE:             env("NOTEROOT_S3_SSE", ""),
+		S3SSEKeyID:        env("NOTEROOT_S3_SSE_KEY_ID", ""),
+		S3Notes:           envBool("NOTEROOT_S3_NOTES", false),
 
 		S3FailAfter:    envInt("NOTEROOT_S3_FAIL_AFTER", 3),
 		S3RecoverAfter: envInt("NOTEROOT_S3_RECOVER_AFTER", 2),
@@ -256,6 +266,9 @@ func Load() (Config, error) {
 	}
 	if !strings.HasPrefix(c.DataDir, "/") {
 		return c, fmt.Errorf("NOTEROOT_DATA_DIR must be absolute, got %q", c.DataDir)
+	}
+	if err := applyStorageChoice(&c); err != nil {
+		return c, err
 	}
 	switch c.AuthMode {
 	case AuthForward, AuthNone:
@@ -413,4 +426,35 @@ func env(k, def string) string {
 		return v
 	}
 	return def
+}
+
+// applyStorageChoice makes a confirmed storage change (#252) active and lets
+// the owner's chosen location override the environment's endpoint, bucket
+// and region. Credentials always come from the environment. A broken file
+// stops the start: serving from a location nobody chose is worse.
+func applyStorageChoice(c *Config) error {
+	id := objstore.FileIdentity(filepath.Join(c.DataDir, storecfg.StoreIDFile))
+	if _, err := storecfg.Apply(c.DataDir, id.Save); err != nil {
+		return fmt.Errorf("pending storage change could not be applied: %w", err)
+	}
+	loc, ok, err := storecfg.ReadLocation(c.DataDir)
+	if err != nil {
+		return fmt.Errorf("storage location file: %w", err)
+	}
+	if ok {
+		c.S3Endpoint, c.S3Bucket, c.S3Region, c.S3PathStyle = loc.Endpoint, loc.Bucket, loc.Region, loc.PathStyle
+	}
+	return nil
+}
+
+// splitList splits a comma separated setting into trimmed entries without a
+// trailing slash; blanks are dropped.
+func splitList(v string) []string {
+	var out []string
+	for _, p := range strings.Split(v, ",") {
+		if p = strings.TrimRight(strings.TrimSpace(p), "/"); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
