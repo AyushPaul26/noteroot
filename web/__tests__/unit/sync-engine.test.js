@@ -508,14 +508,15 @@ describe('412 conflicts and other refusals', () => {
     expect(store.copies.has('nb/a.md')).toBe(false);
   });
 
-  test('without any sha the entry records null', async () => {
-    const { engine, store } = setup({
+  test.each([undefined, ''])('with currentSha %p the entry records null', async (currentSha) => {
+    const { engine, store, copies } = setup({
       ops: [op('a.md')],
-      send: async () => { throw httpError(412); },
+      send: async () => { throw httpError(412, { currentSha }); },
       fetchRemote: async () => { throw new Error('offline'); },
     });
     await engine.start();
-    expect(store.conflicts[0].remoteSha).toBeNull();
+    expect(store.conflicts[0]).toMatchObject({ remoteSha: null, localText: 'text of a.md' });
+    expect(copies).toHaveLength(1);
   });
 
   test('a 404 (remote deleted or renamed) recreates the local text as a conflict copy and records edit-delete without a fetch', async () => {

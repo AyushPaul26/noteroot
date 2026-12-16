@@ -337,7 +337,8 @@ export function createSyncEngine({
     } catch (err) {
       return handleFailure(store, op, err, run, content, true);
     }
-    const remoteSha = remote?.sha ?? e?.currentSha ?? null;
+    const sha = remote?.sha ?? e?.currentSha ?? null;
+    const remoteSha = sha === '' ? null : sha;
     const entry = {
       slug: op.slug, path: op.path, copyPath: copy.copyPath, kind: reason, remoteSha, localText: content, createdAt: now(),
     };
