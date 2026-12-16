@@ -7747,7 +7747,7 @@ $("reload-lua-plugins")?.addEventListener("click", async () => {
     });
     renderPluginsSection();
     refreshPluginPanels(slug);
-    toast("Lua plugins reloaded.");
+    toast("Server-side (Lua) plugins reloaded.");
   });
 });
 
@@ -8023,7 +8023,7 @@ function renderPluginsSection() {
   if (!slug) {
     const p = document.createElement("p");
     p.className = "help-text muted";
-    p.textContent = "Open a notebook to view its Lua plugins.";
+    p.textContent = "Open a notebook to view its server-side (Lua) plugins.";
     luaList.append(p);
     return;
   }
@@ -8034,7 +8034,7 @@ function renderPluginsSection() {
       if (!infos.length) {
         const p = document.createElement("p");
         p.className = "help-text muted";
-        p.textContent = "No Lua plugins found.";
+        p.textContent = "No server-side (Lua) plugins found.";
         luaList.append(p);
         return;
       }

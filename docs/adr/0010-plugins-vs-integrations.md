@@ -161,6 +161,15 @@ Calendar, Pomodoro and the HTML renderer), keeps it separate from server-side (L
 plugins and from Integrations. Karakeep, Slink, S3 and webhook settings are
 labelled as integrations, never as plugins. No behaviour change.
 
+**Implemented in #182** (labels only, `web/index.html`, `web/app.js`). The
+Plugins section has an intro pointing at Integrations and the subheadings
+"Front-end plugins" and "Server-side (Lua) plugins"; the button reads "Reload
+server-side plugins" (was "Reload Lua plugins"); the Integrations intro says
+integrations are connections to external services, configured on the server,
+and are not plugins; toasts and empty states in `app.js` say "server-side (Lua)
+plugins". The integration routes are not renamed (Decision 4), so there are no
+aliases. Test: `web/__tests__/unit/settings-labels.test.js`.
+
 ### Documentation (#183)
 
 README, `docs/ui-guide.md`, `docs/architecture.md`, `docs/api.md` and the

@@ -523,9 +523,10 @@ separate concept: Calendar and Pomodoro are plugins that happen to show a
 floating widget.
 
 Settings → Extensions → **Plugins** lists the two kinds of plugin there are
-today: front-end plugins (browser-side) and server-side (Lua) plugins. A
-planned follow-up will unify the front-end plugin contract and migrate the
-front-end plugins onto it.
+today under two subheadings: **Front-end plugins** (browser-side) and
+**Server-side (Lua) plugins**. Its intro text says plugins extend noteroot from
+the inside and points at Settings → Integrations for connections to external
+services (Karakeep, Slink, S3, webhooks).
 
 ### Front-end plugins
 
@@ -543,7 +544,7 @@ Server-side. Lists every server-side (Lua) plugin found in `.notebook/plugins/` 
 with a status badge: *loaded*, *error* (the plugin has a problem; shown as
 `Error: <problem>`) or *disabled* (not loaded, no problem). A broken plugin
 that has no name is listed as *(unnamed plugin)*. These plugins can publish status panels to the
-status strip at the foot of the window. **Reload Lua plugins** rescans the
+status strip at the foot of the window. **Reload server-side plugins** rescans the
 directory on-the-fly — no server restart needed after editing a plugin.
 
 ## Startpage
@@ -619,7 +620,10 @@ contains line breaks is shown the same way, one line per paragraph.
 ### Integrations
 
 Settings → *Integrations* (`#set-integrations`) reports on the external
-services noteroot is connected to. See [Plugins vs
+services noteroot is connected to. Its intro says integrations are
+connections to external services, configured on the server, and are not
+plugins (extensions of noteroot itself are under Plugins); no row in this
+section is labelled as a plugin. See [Plugins vs
 integrations](architecture.md#plugins-vs-integrations) for how these differ
 from plugins.
 

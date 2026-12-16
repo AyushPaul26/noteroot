@@ -704,7 +704,7 @@
 
         <section class="settings-section" id="set-integrations">
           <h3>Integrations</h3>
-          <p class="help-text">External services connected to noteroot. Configure each by setting environment variables and restarting the server.</p>
+          <p class="help-text">Connections to external services, configured on the server. Integrations are not plugins: extensions of noteroot itself are under Plugins. Configure each by setting environment variables and restarting the server.</p>
           <dl id="integrations-info" class="info-list">
             <dt>Status</dt><dd class="muted">Loading…</dd>
           </dl>
@@ -740,15 +740,16 @@
 
         <section class="settings-section" id="set-plugins">
           <h3>Plugins</h3>
+          <p class="help-text">Plugins extend noteroot from the inside. Connections to external services (Karakeep, Slink, S3, webhooks) are under Integrations.</p>
           <h4 class="settings-subheading">Front-end plugins</h4>
-          <p class="help-text">Toggle these per notebook. Changes take effect immediately.</p>
+          <p class="help-text">Optional extensions that run in the browser. Toggle them per notebook. Changes take effect immediately.</p>
           <div id="ui-plugins-list" class="plugin-list"></div>
-          <h4 class="settings-subheading settings-subheading--spaced">Lua plugins</h4>
-          <p class="help-text">Lua plugins live in <code>.notebook/plugins/</code> inside the notebook folder.
+          <h4 class="settings-subheading settings-subheading--spaced">Server-side (Lua) plugins</h4>
+          <p class="help-text">Server-side (Lua) plugins run in the server, for this notebook. They live in <code>.notebook/plugins/</code> inside the notebook folder.
             Install by placing a directory there with a <code>plugin.toml</code> manifest and a <code>plugin.lua</code> script.</p>
           <div id="lua-plugins-list" class="plugin-list"></div>
           <div class="setting setting--spaced">
-            <button id="reload-lua-plugins" class="btn">Reload Lua plugins</button>
+            <button id="reload-lua-plugins" class="btn">Reload server-side plugins</button>
           </div>
         </section>
 

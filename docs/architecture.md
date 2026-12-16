@@ -762,8 +762,8 @@ persist across restarts via `getUiPluginPrefs`/`setUiPluginPrefs`). The timer
 keeps ticking while its widget is hidden — the top-bar button marks that with a
 `running` class, and a phase ending in that state opens a `body`-level
 "Time is up" dialog instead of flashing the hidden widget.
-Settings → Plugins shows both kinds: UI plugins (with per-notebook toggles) and
-Lua plugins (fetched from `GET /n/{slug}/plugins`) with a *Reload* button.
+Settings → Plugins shows both kinds: front-end plugins (with per-notebook toggles) and
+server-side (Lua) plugins (fetched from `GET /n/{slug}/plugins`) with a *Reload server-side plugins* button.
 
 **Server-side (Lua) plugins** — the server-side kind of plugin, `.notebook/plugins/<dir>/{plugin.toml,plugin.lua}`.
 Manifest validation is strict (name must match the directory, entry
