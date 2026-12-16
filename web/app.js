@@ -91,6 +91,7 @@ import {
   configureOfflineWrites, isVerifiedPlain, verifyNotebook, offlineEditBlock, rememberFetched, forgetPlain,
 } from '/lib/offline-writes.js';
 import { startExclusionSync } from '/lib/exclusion-sync.js';
+import { createSyncEngine } from '/lib/sync-engine.js';
 import { fetchIntegrationStatus, resetIntegrationStatus, probeIntegration, isIntegrationUsable, integrationHealth, logIntegrationBlocked, karakeepArchive, slinkUpload, isHttpUrl } from '/lib/services.js';
 import {
   isTextFile, IMPORT_ACCEPT, classifyImport, describeImportFiles, looksLikeNoterootExport, archiveEntries, describeArchiveImport,
@@ -156,6 +157,7 @@ function showLoginForm() {
         modal.hidden = true;
         console.info("[auth] signed in");
         refreshAccount();
+        resumeSyncAfterSignIn();
         resolve(true);
         return;
       }
@@ -175,8 +177,20 @@ let authWatch = true;
 globalThis.fetch = createAuthFetch(globalThis.fetch.bind(globalThis), loginGate, () => authWatch);
 
 // Show who is signed in (Settings → About) when login mode is on.
+// The account the session reported last (null: no accounts, or signed out).
+// Offline edits are bound to it (#153); it is only replaced by a session read
+// that succeeded, so going offline keeps the account that was working.
+let sessionUser = null;
+async function readIdentity() {
+  const session = await fetchSession();
+  if (session.mode === "unknown") throw new Error("session unknown");
+  sessionUser = session.user ?? null;
+  return sessionUser;
+}
+
 async function refreshAccount() {
   const s = await fetchSession();
+  if (s.mode !== "unknown") sessionUser = s.user ?? null;
   if (s.mode !== "login" && s.mode !== "unknown") authWatch = false;
   const row = $("account-row");
   if (row) row.hidden = !(s.mode === "login" && s.authenticated);
@@ -218,9 +232,117 @@ configureOfflineWrites({
   getStore: localStore,
   storage: (() => { try { return window.localStorage; } catch { return null; } })(),
   fetchEncryptionStatus: (s) => notesApi.encryptionStatus(s),
+  currentUser: () => sessionUser,
+  // An edit refused for another account's unsynced changes: offer Keep/Discard too.
+  onAccountMismatch: () => promptAboutOtherAccount(),
+  onAccountReplaced: () => handleAccountReplaced(),
   log: { debug: () => {}, warn: (...a) => console.info('[offline-writes]', ...a) },
 });
 startExclusionSync();
+
+// Sync engine (#153): replays the outbox when the app is online again (one
+// tab at a time; the other tabs follow its state). It starts once the local
+// store has opened, i.e. once the notebook list is known, and also runs when
+// connectivity returns (the heartbeat, #127, feeds that).
+const syncEngine = createSyncEngine({
+  getStore: localStore,
+  // Queued edits are only ever sent under the account that made them: the
+  // session user (null where there are no accounts, then nothing is checked).
+  getIdentity: readIdentity,
+  onAccountReplaced: () => handleAccountReplaced(),
+  log: {
+    debug() {},
+    info: (...a) => console.info("[sync]", ...a),
+    warn: (...a) => console.warn("[sync]", ...a),
+    error: (...a) => console.error("[sync]", ...a),
+  },
+});
+localStore().then(async (store) => {
+  if (!store) return;
+  await syncEngine.claimOwner();
+  syncEngine.start();
+});
+
+// Edits queued by another account than the one signed in now are never sent.
+// Keep leaves them on this device unsent; Discard clears the local store.
+let accountPromptShown = false;
+// Another account took over an empty local store (the session was read online):
+// nothing of the previous account stays, so its read cache goes and the
+// notebooks are checked again before they are kept offline.
+async function handleAccountReplaced() {
+  forgetPlain(null);
+  await deleteOfflineCache();
+  // The session was read online, so the open notebook can be proven plain again at once.
+  if (slug) verifyNotebook(slug).catch(() => {});
+}
+
+// True when the stored changes were discarded.
+async function askAboutOtherAccount() {
+  let owner = null;
+  try {
+    owner = await (await localStore())?.getOwner();
+  } catch { /* the question is asked without the name */ }
+  const whose = owner ? `another account (${owner})` : "another account";
+  const discard = await formDialog({
+    title: "Changes from another account",
+    message: `Unsynced changes from ${whose} are stored on this device. Keep them (they stay unsent) or discard them. Discarding also removes this device's offline copies of notes.`,
+    okLabel: "Discard",
+    cancelLabel: "Keep",
+    danger: true,
+  });
+  if (!discard) {
+    console.info("[sync] changes of another account kept on this device, unsent");
+    return false;
+  }
+  await dropLocalCopies(null);
+  await deleteOfflineCache(); // everything sign-out clears
+  await syncEngine.claimOwner();
+  syncEngine.resume();
+  return true;
+}
+// One question at a time; asked again only after the state has been left.
+let accountPromptOpen = false;
+let wasAccountMismatch = false;
+function promptAboutOtherAccount() {
+  if (accountPromptOpen || accountPromptShown) return;
+  accountPromptOpen = true;
+  askAboutOtherAccount()
+    // After Keep the question is not asked again in this page lifetime (a refused
+    // edit then only shows its message) until the halted engine has left the state.
+    .then((discarded) => { accountPromptShown = !discarded; })
+    .catch((e) => console.warn("[sync] could not ask about the other account", e))
+    .finally(() => { accountPromptOpen = false; });
+}
+syncEngine.subscribe((state) => {
+  const mismatch = state.state === "account-mismatch";
+  if (mismatch) promptAboutOtherAccount();
+  else if (wasAccountMismatch) accountPromptShown = false;
+  wasAccountMismatch = mismatch;
+});
+
+// After a sign-in (login form, or coming back to the tab after signing in
+// elsewhere) replay continues from the first unsent operation.
+async function resumeSyncAfterSignIn() {
+  const state = syncEngine.getState().state;
+  if (state === "needs-sign-in") {
+    syncEngine.resume();
+    return;
+  }
+  if (state !== "account-mismatch") return;
+  // After Keep: the account that owns the stored changes signed in again.
+  try {
+    const user = await readIdentity();
+    const owner = await (await localStore())?.getOwner();
+    if (user && user === owner) syncEngine.resume();
+  } catch { /* the session cannot be read now: stay as it is */ }
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) resumeSyncAfterSignIn(); });
+
+// A replay that sent something: the note on screen may have been showing its
+// unsynced edit as source; show the server's formatted version now.
+window.addEventListener("nr:replay-finished", (e) => {
+  if (e.detail?.sent > 0 && !editing && current && document.getElementById("unsynced-banner")) openNote(current);
+});
 
 // Ask before local data with unsynced changes is dropped; true to go ahead.
 // A store that cannot be read never blocks the action it guards.
@@ -239,8 +361,20 @@ async function confirmLocalDiscard(scopeSlug, path, action) {
   }
 }
 
+// The service worker's read cache of server responses (notes, tree, pictures)
+// is this browser's plaintext of the notes: sign-out and Discard remove it. The
+// static app cache stays.
+async function deleteOfflineCache() {
+  try {
+    if ("caches" in window) await caches.delete(OFFLINE_CACHE_NAME);
+  } catch (e) {
+    console.warn("[offline] could not clear the offline cache", e);
+  }
+}
+
 // Remove the local copies of a scope (null slug: everything).
 async function dropLocalCopies(scopeSlug, path = "") {
+  await syncEngine.stop(); // a replay in progress ends before the records go
   // The "checked, not protected" marker goes with the copies (#158): after a
   // lock, encryption, delete or sign-out it must be proven again online.
   forgetPlain(scopeSlug);
@@ -251,6 +385,9 @@ async function dropLocalCopies(scopeSlug, path = "") {
   } catch (e) {
     console.warn("[offline] could not clear local copies", e);
   }
+  // stop() ended the run for every notebook: the other notebooks' queued edits
+  // go on now (signing out clears everything, nothing to send).
+  if (scopeSlug !== null) syncEngine.restart();
 }
 
 $("signout")?.addEventListener("click", async () => {
@@ -264,12 +401,7 @@ $("signout")?.addEventListener("click", async () => {
   }
   await dropLocalCopies(null);
   resetExclusions();
-  // The offline copies are this browser's own plaintext of the notes.
-  try {
-    if ("caches" in window) await caches.delete(OFFLINE_CACHE_NAME);
-  } catch (e) {
-    console.warn("[auth] could not clear the offline cache on sign-out", e);
-  }
+  await deleteOfflineCache();
   console.info("[auth] signed out");
   window.location.reload();
 });
@@ -2360,6 +2492,9 @@ async function ensureFrontmatter(path, rendered, src, seq) {
   try {
     // A header fix nobody asked for is never queued for later (#151).
     const res = await notesApi.saveNote(slug, path, content, { baseSha: src.sha, queueOffline: false });
+    // The clean local copy kept on open holds the old text and sha; an offline
+    // edit started from it would replay against a sha the server no longer has.
+    if (res?.sha) rememberFetched(slug, path, content, res.sha).catch((e) => console.warn("[offline] could not refresh the local copy", e?.name));
     if (seq !== openSeq || !lastNote || lastNote.path !== path) return;
     lastNote.sha = res.sha || src.sha;
     lastNote.id = res.id || norm.id;
@@ -9022,14 +9157,14 @@ fetchIntegrationStatus()
 // --- PWA service worker registration ---
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {
-    // #160: a new worker waits until no replay runs (#153 supplies the real
-    // isReplaying), then takes over; the user reloads from the notice.
+    // #160: a new worker waits until no tab replays (cross-tab: the replaying
+    // tab holds a Web Lock, #153), then takes over; the user reloads from the notice.
     const swUpdater = createSwUpdater({
       container: navigator.serviceWorker,
       target: window,
       banner: $("update-banner"),
       storage: window.sessionStorage,
-      isReplaying: () => false,
+      isReplaying: () => syncEngine.isReplaying(),
     });
     navigator.serviceWorker.register("/sw.js").then((reg) => swUpdater.watch(reg))
       .catch((e) => console.warn("[sw] service worker registration failed; offline support unavailable", e));

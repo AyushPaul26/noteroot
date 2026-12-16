@@ -492,3 +492,199 @@ describe('countUnsynced and clear (#158)', () => {
     await expect(s.clear('work')).resolves.toBeUndefined();
   });
 });
+
+describe('completeUpdate and conflict fields (#153)', () => {
+  const queue = (s, path, content, baseSha = 's0', slug = 'work') => s.enqueue(
+    { type: 'update', slug, path, baseSha },
+    { note: { path, fields: { content, dirty: true, baseSha } } },
+  );
+
+  test('drops the operation and makes the local copy clean at the response sha, in one go', async () => {
+    const s = await open();
+    const { seq } = await queue(s, 'a.md', 'text');
+    expect(await s.completeUpdate(seq, { sha: 's1', sentContent: 'text' })).toEqual({ requeued: false });
+    expect(await s.listOutbox()).toEqual([]);
+    expect(await s.getNote('work', 'a.md')).toMatchObject({ content: 'text', baseSha: 's1', dirty: false });
+    expect(await s.listDirty()).toEqual([]);
+  });
+
+  test('later updates of the note take the new sha as their base and the copy stays dirty', async () => {
+    const s = await open();
+    const first = await queue(s, 'a.md', 'one');
+    await s.updateOp(first.seq, { state: 'inflight' });
+    const second = await s.enqueue({ type: 'update', slug: 'work', path: 'a.md', baseSha: 's0' }, { note: { path: 'a.md', fields: { content: 'two', dirty: true } } });
+    await queue(s, 'other.md', 'x');
+    expect(await s.completeUpdate(first.seq, { sha: 's1', sentContent: 'one' })).toEqual({ requeued: false });
+    const ops = await s.listOutbox();
+    expect(ops.map((o) => [o.path, o.baseSha, o.seq])).toEqual([['a.md', 's1', second.seq], ['other.md', 's0', ops[1].seq]]);
+    expect(await s.getNote('work', 'a.md')).toMatchObject({ content: 'two', baseSha: 's1', dirty: true });
+  });
+
+  test('text that changed after the send stays dirty and gets a successor update when none is queued', async () => {
+    const s = await open();
+    const { seq } = await queue(s, 'a.md', 'sent');
+    await s.putNote('work', 'a.md', { content: 'edited meanwhile', dirty: true });
+    expect(await s.completeUpdate(seq, { sha: 's1', sentContent: 'sent' })).toEqual({ requeued: true });
+    const ops = await s.listOutbox();
+    expect(ops).toHaveLength(1);
+    expect(ops[0]).toMatchObject({ type: 'update', path: 'a.md', baseSha: 's1', state: 'pending', attempts: 0 });
+    expect(ops[0].opId).not.toBe((await queue(s, 'z.md', 'z')).opId);
+    expect(await s.getNote('work', 'a.md')).toMatchObject({ content: 'edited meanwhile', dirty: true, baseSha: 's1' });
+  });
+
+  test('an answer without a sha clears the base, leaves later updates alone and keeps the old base for a successor', async () => {
+    const s = await open();
+    const { seq } = await queue(s, 'a.md', 'sent');
+    await s.putNote('work', 'a.md', { content: 'newer', dirty: true });
+    await s.completeUpdate(seq, { sha: undefined, sentContent: 'sent' });
+    expect((await s.listOutbox())[0].baseSha).toBe('s0');
+    expect((await s.getNote('work', 'a.md')).baseSha).toBeNull();
+
+    const t = await open({ name: 'other-db' });
+    const a = await queue(t, 'a.md', 'one');
+    await t.enqueue({ type: 'update', slug: 'work', path: 'a.md', baseSha: 'stale' }, { note: { path: 'a.md', fields: { content: 'two', dirty: true } } });
+    await t.completeUpdate(a.seq, { sentContent: 'one' });
+    expect((await t.listOutbox())[0].baseSha).toBe('stale');
+  });
+
+  test('an operation that is gone (the store was cleared) resolves to null and writes nothing', async () => {
+    const s = await open();
+    const { seq } = await queue(s, 'a.md', 'text');
+    await s.clear();
+    expect(await s.completeUpdate(seq, { sha: 's1', sentContent: 'text' })).toBeNull();
+    expect(await s.listNotes('work')).toEqual([]);
+  });
+
+  test('an operation whose local copy is missing still completes', async () => {
+    const s = await open();
+    const { seq } = await s.enqueue({ type: 'update', slug: 'work', path: 'a.md', baseSha: 's0' });
+    expect(await s.completeUpdate(seq, { sha: 's1', sentContent: 'x' })).toEqual({ requeued: false });
+    expect(await s.listOutbox()).toEqual([]);
+    expect(await s.listNotes('work')).toEqual([]);
+  });
+
+  test('the server sha of a 412 is stored with the operation, readable after a reopen', async () => {
+    const s = await open();
+    const { seq } = await queue(s, 'a.md', 'text');
+    await s.updateOp(seq, { state: 'conflict', currentSha: 'remote-sha', lastError: { kind: 'conflict', status: 412 } });
+    s.close();
+    const again = await open();
+    expect((await again.listOutbox())[0]).toMatchObject({ state: 'conflict', currentSha: 'remote-sha', lastError: { kind: 'conflict', status: 412 } });
+  });
+});
+
+describe('owner of the local data (#153)', () => {
+  test('is null at first, can be set and changed, and survives reopening', async () => {
+    const s = await open();
+    expect(await s.getOwner()).toBeNull();
+    await s.setOwner('alice');
+    expect(await s.getOwner()).toBe('alice');
+    await s.setOwner('bob');
+    expect(await s.getOwner()).toBe('bob');
+    s.close();
+    const again = await open();
+    expect(await again.getOwner()).toBe('bob');
+    again.close();
+  });
+
+  test('clearing everything forgets the owner but keeps the schema version; clearing one notebook keeps it', async () => {
+    const s = await open();
+    await s.setOwner('alice');
+    await s.clear('work');
+    expect(await s.getOwner()).toBe('alice');
+    await s.clear();
+    expect(await s.getOwner()).toBeNull();
+    expect(await s.schemaVersion()).toBe(1);
+  });
+
+  test('a rotated operation id is stored (the unique index sees the new one only)', async () => {
+    const s = await open();
+    const a = await s.enqueue({ type: 'update', slug: 'work', path: 'a.md', opId: 'old-key' });
+    await s.enqueue({ type: 'update', slug: 'work', path: 'b.md', opId: 'other' });
+    await s.updateOp(a.seq, { opId: 'new-key' });
+    expect((await s.listOutbox()).map((o) => o.opId)).toEqual(['new-key', 'other']);
+    await s.enqueue({ type: 'update', slug: 'work', path: 'c.md', opId: 'old-key' }); // the old key is free again
+    await expect(s.updateOp(a.seq, { opId: 'other' })).rejects.toBeTruthy(); // never a duplicate
+    expect((await s.listOutbox()).map((o) => o.opId)).toEqual(['new-key', 'other', 'old-key']);
+  });
+});
+
+describe('claimAccount (#153 QA-2.1)', () => {
+  test('claims an unowned store, keeps the same user, and reports foreign data with unsynced work untouched', async () => {
+    const s = await open();
+    expect(await s.claimAccount('alice')).toBe('claimed');
+    expect(await s.claimAccount('alice')).toBe('same');
+    await s.enqueue({ type: 'update', slug: 'work', path: 'a.md' }, { note: { path: 'a.md', fields: { content: 'x', dirty: true } } });
+    expect(await s.claimAccount('bob')).toBe('foreign');
+    expect(await s.getOwner()).toBe('alice');
+    expect(await s.listOutbox()).toHaveLength(1);
+  });
+
+  test('replaces an owner that has nothing unsynced and clears that account\'s copies', async () => {
+    const s = await open();
+    await s.setOwner('alice');
+    await s.putNote('work', 'clean.md', { content: 'alice clean', baseSha: 's' });
+    expect(await s.claimAccount('bob')).toBe('replaced');
+    expect(await s.getOwner()).toBe('bob');
+    expect(await s.listNotes('work')).toEqual([]);
+    expect(await s.schemaVersion()).toBe(1);
+  });
+
+  test('a dirty copy or a conflict also counts as unsynced work', async () => {
+    const s = await open();
+    await s.setOwner('alice');
+    await s.putNote('work', 'd.md', { content: 'x', dirty: true });
+    expect(await s.claimAccount('bob')).toBe('foreign');
+    await s.removeNote('work', 'd.md');
+    expect(await s.claimAccount('bob')).toBe('replaced');
+  });
+});
+
+describe('claimAccount is atomic (#153 QA-3.2)', () => {
+  test('the count, the clear and the owner are one readwrite transaction over every store involved', async () => {
+    const s = await open();
+    await s.setOwner('alice');
+    await s.putNote('work', 'clean.md', { content: 'x', baseSha: 's' });
+    const spy = jest.spyOn(IDBDatabase.prototype, 'transaction');
+    try {
+      expect(await s.claimAccount('bob')).toBe('replaced');
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(spy.mock.calls[0][0].slice().sort()).toEqual(['conflicts', 'meta', 'notes', 'outbox', 'tree']);
+      expect(spy.mock.calls[0][1]).toBe('readwrite');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test('an edit another tab queues around the claim is never wiped: foreign, or kept after the clear', async () => {
+    for (let delay = 0; delay < 6; delay += 1) {
+      idb = new IDBFactory();
+      const tab1 = await open();
+      const tab2 = await open();
+      await tab1.setOwner('alice');
+      await tab1.putNote('work', 'clean.md', { content: 'x', baseSha: 's' });
+      const claim = tab1.claimAccount('bob');
+      for (let i = 0; i < delay; i += 1) await Promise.resolve();
+      const queued = tab2.enqueue({ type: 'update', slug: 'work', path: 'e.md' }, { note: { path: 'e.md', fields: { content: 'edit', dirty: true } } });
+      const [result] = await Promise.all([claim, queued]);
+      expect(['foreign', 'replaced']).toContain(result);
+      expect(await tab1.listOutbox()).toHaveLength(1);
+      expect((await tab1.getNote('work', 'e.md'))?.content).toBe('edit');
+      expect(await tab1.getOwner()).toBe(result === 'foreign' ? 'alice' : 'bob');
+      tab1.close();
+      tab2.close();
+    }
+  });
+
+  test('an edit queued before the claim\'s transaction makes it foreign and nothing is cleared', async () => {
+    const tab1 = await open();
+    const tab2 = await open();
+    await tab1.setOwner('alice');
+    await tab2.enqueue({ type: 'update', slug: 'work', path: 'e.md' }, { note: { path: 'e.md', fields: { content: 'edit', dirty: true } } });
+    expect(await tab1.claimAccount('bob')).toBe('foreign');
+    expect(await tab1.countUnsynced()).toEqual({ dirtyNotes: 1, outbox: 1, conflicts: 0 });
+    expect(await tab1.getOwner()).toBe('alice');
+    tab1.close();
+    tab2.close();
+  });
+});

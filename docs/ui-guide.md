@@ -844,6 +844,18 @@ renaming, moving and deleting offline are still refused (#152).
   A save that fails with a network error although the app thought it was
   online is queued the same way. Everything comes back by itself when the
   connection does.
+- **Back online (#153).** Edits saved on this device are sent by themselves,
+  oldest first, as soon as the app can reach the server again (also when the
+  page is opened with edits still waiting). Nothing is removed from the queue
+  until the server has accepted it, a failed send is tried again after a
+  growing pause, and with several tabs open only one of them sends. Once an
+  edit has gone through, the note shows its formatted view again. If your
+  session has expired, sending stops and the edits stay queued; sign in again
+  (or return to the tab after signing in elsewhere) and sending continues from
+  the first edit not yet sent. A note that was changed elsewhere in the
+  meantime is not overwritten: its queued edit is kept aside, marked as a
+  conflict, until it can be resolved (a later release); your other edits still
+  go through.
 - Unlike that badge, which only appears once you're offline, a small
   **connectivity dot** just left of the *noteroot* title in the top bar is
   always visible: green while online, red once the browser/service worker
@@ -947,7 +959,7 @@ keys in the current browser.
 
 The offline copies (see Offline mode, above) are not `localStorage` keys: they
 live in the browser's Cache Storage (`noteroot-offline-v1` for notes and
-images, `noteroot-static-v7-…` for the app itself). Exporting, importing or
+images, `noteroot-static-v8-…` for the app itself). Exporting, importing or
 resetting preferences does not touch them; Settings → *Offline* → **Clear
 cache** empties the first.
 

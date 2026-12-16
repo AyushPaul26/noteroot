@@ -5,12 +5,12 @@
 import { jest } from '@jest/globals';
 import { IDBFactory } from 'fake-indexeddb';
 import { openOfflineStore } from '../../lib/offline-store.js';
-import { setOnline } from '../../lib/offline.js';
+import { setOnline, OfflineError } from '../../lib/offline.js';
 import { resetExclusions, excludeScope, OfflineExcludedError } from '../../lib/offline-policy.js';
 import {
   configureOfflineWrites, queueUpdate, getLocalDraft, rememberFetched, settleOnlineSave, discardLocalDraft,
   verifyNotebook, isVerifiedPlain, offlineEditBlock, isNetworkError, queuedResult,
-  PLAIN_MARKER_KEY, UNKNOWN_PROTECTION_MESSAGE, forgetPlain,
+  PLAIN_MARKER_KEY, UNKNOWN_PROTECTION_MESSAGE, forgetPlain, AccountMismatchError, ACCOUNT_MISMATCH_MESSAGE,
 } from '../../lib/offline-writes.js';
 
 const quiet = { debug: jest.fn(), warn: jest.fn() };
@@ -96,7 +96,7 @@ describe('queueing an update', () => {
     const logged = JSON.stringify(quiet.debug.mock.calls);
     expect(logged).not.toContain('secret');
     expect(quiet.debug).toHaveBeenCalledWith('update queued', { opId: expect.any(String) });
-    expect(quiet.debug).toHaveBeenCalledWith('update coalesced', { opId: expect.any(String) });
+    expect(quiet.debug).toHaveBeenCalledWith('update coalesced', { opId: expect.any(String), rotated: false });
   });
 
   test('an excluded note is refused with the explanation and nothing is stored', async () => {
@@ -371,4 +371,123 @@ test('the default log writes to the console without content', async () => {
   expect(warn).toHaveBeenCalledWith('[offline-writes]', 'local store not usable', { error: 'Error' });
   dbg.mockRestore();
   warn.mockRestore();
+});
+
+describe('coalescing into an update that may have been sent (#153 QA-1.1)', () => {
+  test('a pending update that was already tried gets a new operation id and keeps its original base sha', async () => {
+    await queueUpdate('work', 'a.md', 'v1', 'sha0');
+    const [first] = await store.listOutbox();
+    await store.updateOp(first.seq, { attempts: 2, nextAttemptAt: 99, state: 'pending' }); // a send whose answer was lost
+    await queueUpdate('work', 'a.md', 'v2', 'sha-other');
+    const ops = await store.listOutbox();
+    expect(ops).toHaveLength(1);
+    expect(ops[0].opId).not.toBe(first.opId);
+    expect(ops[0]).toMatchObject({ seq: first.seq, baseSha: 'sha0', attempts: 2, state: 'pending' });
+    expect(await store.getNote('work', 'a.md')).toMatchObject({ content: 'v2', dirty: true });
+    expect(quiet.debug).toHaveBeenCalledWith('update coalesced', { opId: ops[0].opId, rotated: true });
+  });
+
+  test('a pending update that was never tried keeps its operation id', async () => {
+    await queueUpdate('work', 'a.md', 'v1', 'sha0');
+    const [first] = await store.listOutbox();
+    await queueUpdate('work', 'a.md', 'v2', 'sha0');
+    expect((await store.listOutbox())[0].opId).toBe(first.opId);
+  });
+});
+
+describe('the account behind an offline edit (#153 QA-2.1)', () => {
+  const withUser = async (user, onAccountMismatch = jest.fn()) => {
+    configureOfflineWrites({
+      getStore: async () => store, storage, fetchEncryptionStatus: encryption, log: quiet, currentUser: () => user, onAccountMismatch,
+    });
+    return onAccountMismatch;
+  };
+
+  test('the first user becomes the owner; no user (no accounts) means no check at all', async () => {
+    await withUser('alice');
+    await queueUpdate('work', 'a.md', 'v1', 's0');
+    expect(await store.getOwner()).toBe('alice');
+    await store.clear();
+    await withUser(null);
+    await queueUpdate('work', 'b.md', 'v1', 's0');
+    expect(await store.getOwner()).toBeNull();
+  });
+
+  test('B after A, with nothing of A unsynced: the data is replaced silently and B\'s edit is queued as B', async () => {
+    await store.setOwner('alice');
+    await store.putNote('work', 'alice-clean.md', { content: 'alice private', baseSha: 's' });
+    const told = await withUser('bob');
+    const res = await queueUpdate('work', 'b.md', 'bob edit', 's9');
+    expect(res.queued).toBe(true);
+    expect(told).not.toHaveBeenCalled();
+    expect(await store.getOwner()).toBe('bob');
+    expect(await store.getNote('work', 'alice-clean.md')).toBeNull();
+    expect((await store.listOutbox()).map((o) => o.path)).toEqual(['b.md']);
+  });
+
+  test('B after A with A\'s unsynced edit stored: refused with a typed error, nothing queued, the app is told', async () => {
+    await withUser('alice');
+    await queueUpdate('work', 'a.md', 'alice edit', 's0');
+    const told = await withUser('bob');
+    const err = await queueUpdate('work', 'b.md', 'bob edit', 's1').catch((e) => e);
+    expect(err).toBeInstanceOf(AccountMismatchError);
+    expect(err).toBeInstanceOf(OfflineError);
+    expect(err).toMatchObject({ offline: true, accountMismatch: true, message: ACCOUNT_MISMATCH_MESSAGE });
+    expect(ACCOUNT_MISMATCH_MESSAGE).toBe('Unsynced changes from another account are stored on this device. Resolve them before editing offline.');
+    expect(told).toHaveBeenCalledTimes(1);
+    expect((await store.listOutbox()).map((o) => o.path)).toEqual(['a.md']);
+    expect(await store.getOwner()).toBe('alice');
+    expect(await store.getNote('work', 'b.md')).toBeNull();
+  });
+
+  test('a replaced store: the hook runs, per-account markers are reset, the edited notebook stays checked (#153 QA-3.1, QA-3.5)', async () => {
+    await store.setOwner('alice');
+    storage.setItem(PLAIN_MARKER_KEY, JSON.stringify(['work', 'other']));
+    const seen = [];
+    configureOfflineWrites({
+      getStore: async () => store, storage, fetchEncryptionStatus: encryption, log: quiet, currentUser: () => 'bob',
+      onAccountReplaced: async () => { seen.push(JSON.parse(storage.getItem(PLAIN_MARKER_KEY))); },
+    });
+    await queueUpdate('work', 'a.md', 'bob edit', 's0');
+    expect(seen).toEqual([['work', 'other']]); // the hook ran before the markers were reset
+    expect(JSON.parse(storage.getItem(PLAIN_MARKER_KEY))).toEqual(['work']);
+    expect(isVerifiedPlain('other')).toBe(false);
+    expect(await store.getOwner()).toBe('bob');
+  });
+
+  test('a replace without a hook, and a same-user edit, change no markers', async () => {
+    await store.setOwner('alice');
+    configureOfflineWrites({ getStore: async () => store, storage, fetchEncryptionStatus: encryption, log: quiet, currentUser: () => 'bob' });
+    await queueUpdate('work', 'a.md', 'x', 's0');
+    const hook = jest.fn();
+    configureOfflineWrites({
+      getStore: async () => store, storage, fetchEncryptionStatus: encryption, log: quiet, currentUser: () => 'bob', onAccountReplaced: hook,
+    });
+    await queueUpdate('work', 'a.md', 'y', 's0');
+    expect(hook).not.toHaveBeenCalled();
+  });
+
+  test('the refusal also works when the app gave no callback', async () => {
+    await store.setOwner('alice');
+    await store.putNote('work', 'a.md', { content: 'x', dirty: true });
+    configureOfflineWrites({ getStore: async () => store, storage, fetchEncryptionStatus: encryption, log: quiet, currentUser: () => 'bob' });
+    await expect(queueUpdate('work', 'b.md', 'y', 's')).rejects.toMatchObject({ accountMismatch: true });
+  });
+});
+
+describe('an operation that finished while a coalescing save was in progress (#153 QA-2.7)', () => {
+  test('is queued as a new operation instead of leaving the dirty copy without one', async () => {
+    await queueUpdate('work', 'a.md', 'v1', 'sha0');
+    const [first] = await store.listOutbox();
+    await store.updateOp(first.seq, { attempts: 1, state: 'pending' });
+    const real = store.updateOp;
+    store.updateOp = async () => null; // the other tab's replay completed it between our read and our write
+    await queueUpdate('work', 'a.md', 'v2', 'sha1');
+    store.updateOp = real;
+    const ops = await store.listOutbox();
+    expect(ops).toHaveLength(2);
+    expect(ops[1]).toMatchObject({ path: 'a.md', baseSha: 'sha1', state: 'pending' });
+    expect(ops[1].opId).not.toBe(first.opId);
+    expect(await store.getNote('work', 'a.md')).toMatchObject({ content: 'v2', dirty: true });
+  });
 });

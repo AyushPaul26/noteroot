@@ -442,6 +442,141 @@ Decisions as built (`web/lib/offline-writes.js`, `notes-api.js`, `app.js`):
 - Static cache is now `noteroot-static-v7-<hash>`; `offline-writes.js` and
   `exclusion-sync.js` are in `STATIC_ASSETS`.
 
+### Sync engine (#153) — implemented
+
+Decisions as built (`web/lib/sync-engine.js`, `sync-lock.js`, `notes-api.js`
+`replayUpdate`, `offline-store.js` `completeUpdate`):
+
+- **Send path.** `replayUpdate` shares header building with `saveNote` (same
+  `If-Match` baseSha), adds `Idempotency-Key` = opId and `redirect: 'manual'`
+  (a cross-origin login redirect would otherwise fail as an opaque network
+  error). It never goes through `saveNote`, whose online-save reconciliation
+  would drop the queued op. The server's replayed answer (`Idempotent-Replayed`)
+  is an ordinary 2xx and counts as success.
+- **Login wall.** Redirect, opaque redirect, 401, a non-JSON content type on a
+  non-5xx/429 answer, or a 2xx body that is not JSON throws `AuthRequiredError`:
+  engine state `needs-sign-in`, the op returns to `pending` with attempts unchanged.
+  `resume()` continues; app.js calls it on a login-form success and when the tab
+  becomes visible again while in that state.
+- **Completion.** `store.completeUpdate` is one transaction: delete the op, make
+  the local copy clean at the response sha unless it holds text newer than what
+  was sent (then it stays dirty and a successor update is queued), and give
+  later updates of the same note the new sha as `baseSha`.
+- **Backoff.** delay = min(5 min, 2 s x 2^(attempt-1)), "equal jitter" (half fixed,
+  half random); a longer `Retry-After` (seconds or date, clamped to 1 h) wins;
+  stored as `attempts`/`nextAttemptAt`. A network error ends the run (the
+  connection is likely gone); 429/5xx hold back only that note. A run with only
+  waiting ops ends and sets one timer; the lock is not held while waiting. The
+  `online` and manual triggers ignore stored schedules, `start` and the timer respect them.
+  No cap on attempts: an op is never dropped.
+- **States.** Engine: `idle | running | paused | needs-sign-in | offline` + counts
+  (`total, pending, inflight, conflict, failed, paused`). Op states reuse the
+  store's: a 412 sets state `conflict` (the "conflict-pending" of the ticket) with
+  `currentSha` (sealed payload field); other 4xx set `failed`. Both stay queued and
+  block only their note.
+- **In-flight recovery rule.** An op is marked `inflight` before its request. Only
+  the run-lock holder replays, so an `inflight` op seen at the start of a run
+  belongs to a dead or answer-less run: it is sent again with the same
+  Idempotency-Key (server stored result, or applied now). Past the 7-day retention
+  `If-Match` yields a 412 (conflict), never a double apply.
+- **Tabs.** Web Lock `noteroot-outbox`, requested without `ifAvailable` or
+  `steal`: waiting tabs queue and the browser hands the lock over when the holder
+  finishes or dies. Fallback: BroadcastChannel `noteroot-sync` election (claim
+  window 250 ms, lowest (rank, id) wins, heartbeat 2 s, leader timeout 6 s). A
+  tie or lost message can only cause a double send, which idempotency absorbs.
+  State, counts, finished and pause/resume messages travel on the same channel
+  (no content, paths or slugs). Pause is shared by all tabs.
+- **Service worker hand-off (#160).** `isReplaying()` is `navigator.locks.query` for
+  the run lock (any tab; own state without Web Locks); `createSwUpdater` accepts a
+  sync or async predicate (a failing one counts as replaying) and re-asks it when
+  `nr:replay-finished` arrives. Every tab dispatches that event when any tab's run
+  ends (via the channel), including empty runs, after the lock was released.
+- **Clearing.** `engine.stop()` is awaited before the local copies are cleared
+  (sign-out, lock, encryption, delete). It ends this tab's run for **every**
+  notebook; an operation that was being prepared but has not left yet is put
+  back to `pending` and not sent. After clearing **one** scope the app calls
+  `engine.restart()` (a normal run: backoff schedules respected), so other
+  notebooks' queued edits go on without another connectivity event; after
+  sign-out (clear everything) there is no restart. A vanished op is detected
+  (`updateOp`/`completeUpdate` return null) and writes nothing.
+- **Coalescing and keys (QA rounds 1 and 2).** A pending update that was already tried
+  (`attempts > 0`, so a send may have landed with its answer lost) gets a **new
+  opId** when a later offline save coalesces into it, with the **original
+  baseSha** kept. Otherwise the same key would carry different text and the
+  server answers 422 (`idempotency.go`: "Idempotency-Key was already used for a
+  different request"). Consequence, accepted: if the first send had landed, the
+  retry's baseSha no longer matches and the replay ends in a **412 conflict**
+  (never a duplicate); #154 should recognise "remote text equals local text"
+  and resolve it silently. An op recovered from `inflight` can likewise carry
+  newer text than its first send. The engine therefore treats exactly that 422
+  as "key reused": it rotates the opId **once**, keeps the baseSha and sends
+  again at once; a second 422 is a `failed` op. Other 422s are plain failures.
+  If the op finished meanwhile (another tab replayed it, `updateOp` finds nothing)
+  the edit is queued as a new operation instead of only changing the copy.
+  The unique `opId` index is safe: the rotation is a serialized `updateOp`; a
+  duplicate id is rejected by the index, never stored.
+- **Accounts (QA rounds 1 to 3).** The store's `meta` records the owner, the session
+  user (`fetchSession().user`; null in modes without accounts, then nothing is
+  checked). The owner **follows the account that works on the device**
+  (`store.claimAccount(user)`): unowned, it is recorded; the same user, nothing
+  changes; another owner with **no unsynced work** (no queued ops, dirty copies
+  or conflicts) is replaced silently and that account's clean local copies are
+  cleared with it; another owner **with** unsynced work stays and the call
+  reports `foreign`. It is called when the store opens (`claimOwner()`), before
+  every run (also empty ones) and before an offline edit is queued
+  (`offline-writes`, using the session user the page read last, `currentUser()`;
+  null means no accounts and no check). A full `clear()` (sign-out, Discard)
+  removes the owner; clearing one notebook keeps it. `claimAccount` is **atomic**: the owner read, the count of unsynced work
+  (dirty copies, queued ops, conflicts) and the clear are one readwrite
+  transaction over `notes`, `tree`, `outbox`, `conflicts` and `meta`, inside the
+  store's serialized writer. IndexedDB orders it against another tab's
+  transaction, so an edit queued meanwhile is either counted (`foreign`, nothing
+  cleared) or written after the clear; it is never wiped.
+  **A replace also clears what the previous account left elsewhere** (QA-3.1): the
+  service worker's read cache `noteroot-offline-v1` (plaintext notes, tree,
+  pictures, not partitioned by account) is deleted through the same
+  `deleteOfflineCache()` helper as sign-out and Discard, injected into the lib
+  modules as `onAccountReplaced` (engine: per-run claim and store-open claim;
+  `offline-writes`: queue-time claim); the static cache stays. This **reverses the
+  round 2 choice** not to touch Cache Storage on a replace "because the user may
+  be offline": a replace only happens after the new account's session was read
+  online, and the previous account's privacy wins. In-memory markers of the
+  previous account are reset too: the dirty-note set and the plain-notebook marker
+  (the app re-verifies the open notebook at once; the edited notebook stays
+  checked). The exclusion list is deliberately **not** reset: it only ever adds
+  protection (locked and encrypted notebooks), is rebuilt from the notebook list,
+  and clearing it mid-session would let a locked notebook be queued until the
+  next reload.
+  Queueing under `foreign` throws `AccountMismatchError` (an `OfflineError`, so the
+  editor shows its message like the other offline refusals: "Unsynced changes
+  from another account are stored on this device. Resolve them before editing
+  offline.") and tells the app, which opens the Keep/Discard question. Before every run that has queued ops (also after
+  `resume()` from `needs-sign-in`) the engine asks `getIdentity()`; a different
+  user than the owner means **nothing is sent**: state `account-mismatch`, outbox
+  untouched, `nr:replay-finished` fired (outcome `account-mismatch`), other tabs
+  halted over the channel. Triggers, `replayNow()` and the visibility handler do
+  not lift it. An identity that cannot be read (`mode: unknown`, a failed or hung session
+  call) does not end the run for good: nothing is sent, the ops stay, and the run
+  is parked like the offline case: retried by a backoff timer (same schedule as
+  sends) and at the next online event; a run with no queued ops ignores it. app.js asks: "Unsynced changes from another account are stored on this
+  device. Keep them (they stay unsent) or discard them." The question names the owner (the user name only, never content) and says that
+  Discard also removes this device's offline copies. **Discard** clears the
+  local store through `dropLocalCopies(null)` **and** the service worker's read
+  cache `noteroot-offline-v1` (one helper shared with sign-out; the static cache
+  stays), records the new owner and resumes; **Keep** changes nothing; the question is not asked again in the same page
+  lifetime (a later refused edit only shows its message) until the halted engine
+  has left `account-mismatch`, and it is asked again after a reload. After Keep, the owner signing in
+  again (login form or returning to the tab) resumes replay: the app compares the
+  session user with the stored owner and calls `resume()`, which re-checks. With no queued ops
+  nothing is checked: clean cached copies of the previous account stay until
+  sign-out (open question 4 remains).
+- **Background Sync: not used.** The engine needs the page (store, auth wrapper),
+  the triggers above cover every open-app case, and the service worker is unchanged
+  apart from the precache list. Static cache is now `noteroot-static-v8-<hash>`
+  (`sync-engine.js`, `sync-lock.js` precached).
+- **Not here:** structural op types (#152; an op of another type stays queued and
+  holds back its note), conflict resolution (#154), status UI (#155).
+
 ## Consequences
 
 - Supersedes ADR 0001: its Status becomes "superseded by 0009". The README
@@ -492,7 +627,7 @@ Decisions as built (`web/lib/offline-writes.js`, `notes-api.js`, `app.js`):
 | #150 | Data model: stores, schema versioning, quota, crash pad import. Implemented in `web/lib/offline-store.js` (data layer only; no network, no UI, nothing calls it yet). v1 creates no `baseContent` field (provisional #175) and `meta` holds only `schemaVersion`; the sealing codec is the identity until #158 |
 | #151 | Decision 2 (chokepoint queues instead of `OfflineError`), coalescing. **Implemented**, see "Offline note updates (#151)" below |
 | #152 | Data model: identity (`tempId` to ULID), structural operations, folding and ordering rules |
-| #153 | Sync engine rules; Tab safety |
+| #153 | Sync engine rules; Tab safety. **Implemented**, see "Sync engine (#153)" |
 | #154 | Conflict handling (conflict copy, resolution UI, `conflicts` store; provisional per #175) |
 | #155 | Sync engine rules (status states: pending, syncing, paused needs login, conflicts, failed); uses `state` of the outbox |
 | #156 | Exclusions (local search fallback in v1); Data model (`notes`, `tree`) |

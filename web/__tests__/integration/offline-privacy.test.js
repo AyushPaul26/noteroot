@@ -33,6 +33,8 @@ async function fakeFetch(url, init = {}) {
   switch (route) {
     case 'GET /api/v1/auth/session': return respond(200, { mode: 'login', authenticated: true, user: 'admin' });
     case 'POST /api/v1/auth/logout': return respond(204, null);
+    // The sync engine (#153) would send the seeded edit; the server being unreachable keeps it queued.
+    case 'PUT /n/nb/note': throw new TypeError('Failed to fetch');
     case 'GET /api/v1/notebooks': return respond(200, { notebooks: [{ slug: 'nb' }, { slug: 'lk', locked: true }] });
     case 'GET /n/nb/tree': return respond(200, { name: '', path: '', isDir: true, children: [] });
     case 'GET /api/v1/integrations/status': return respond(200, { slink: false, karakeep: false, s3: false });

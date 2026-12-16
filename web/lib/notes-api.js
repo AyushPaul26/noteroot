@@ -25,7 +25,33 @@ async function failure(r) {
   err.status = r.status;
   err.currentSha = data.currentSha;
   err.code = data.code;
+  const retryAfter = r.headers?.get?.('Retry-After');
+  if (retryAfter) err.retryAfter = retryAfter;
   return err;
+}
+
+/**
+ * A replayed write (#153) was answered by something that is not the API: a
+ * login redirect, a login page, a 401. It is neither success nor conflict;
+ * the sync engine pauses and keeps the outbox as it is.
+ */
+export class AuthRequiredError extends Error {
+  constructor(reason) {
+    super('Sign in again to send your saved changes.');
+    this.name = 'AuthRequiredError';
+    this.authRequired = true;
+    this.reason = reason;
+  }
+}
+
+// Whether an answer to a replayed write came from a login wall rather than
+// the API. 429 and 5xx are the server (or a proxy) failing, not signing in.
+function loginWall(r) {
+  if (r.type === 'opaqueredirect' || r.redirected) return 'redirect';
+  if (r.status === 401) return 'unauthorized';
+  if (r.status === 429 || r.status >= 500) return null;
+  const type = r.headers?.get?.('Content-Type') || '';
+  return type && !/json/i.test(type) ? 'not-json' : null;
 }
 
 /**
@@ -50,19 +76,27 @@ async function failure(r) {
  * exactly the case where sw.js's own fetch interception, which would
  * otherwise do this, never gets a chance to run at all.
  */
-async function request(method, url, { body, headers = {}, offlineCache = false } = {}, fetchImpl = globalThis.fetch) {
+async function request(method, url, { body, headers = {}, offlineCache = false, replay = false } = {}, fetchImpl = globalThis.fetch) {
   if (method !== 'GET' && !isOnline()) throw new OfflineError();
   const init = { method, headers: { Accept: 'application/json', ...headers } };
   if (body !== undefined) init.body = body;
+  // A replay never follows a redirect: a cross-origin login redirect would
+  // fail as an opaque network error, and a followed one answers 200 HTML.
+  if (replay) init.redirect = 'manual';
   const r = await fetchImpl(url, init);
   syncOnlineFromResponse(r);
   observeResponse(url, r);
+  if (replay) {
+    const wall = loginWall(r);
+    if (wall) throw new AuthRequiredError(wall);
+  }
   if (!r.ok) throw await failure(r);
   // 202 is a progress answer, not content (#222): never mirror it.
   if (offlineCache && r.status !== 202) await cacheIfUncontrolled(url, r);
   try {
     return await r.json();
   } catch {
+    if (replay) throw new AuthRequiredError('not-json'); // a 2xx that is not the API's JSON
     return {};
   }
 }
@@ -209,6 +243,31 @@ export async function getSource(slug, path, f = globalThis.fetch, { preferLocal 
   return { text: await r.text(), sha, modified };
 }
 
+// Headers of a note save, shared by the online path and the replay of a
+// queued one (#153) so both guard the write the same way.
+function saveHeaders({ baseSha, createOnly }) {
+  const headers = { ...MARKDOWN_TYPE };
+  if (baseSha) headers['If-Match'] = `"${baseSha}"`;
+  else if (createOnly) headers['If-None-Match'] = '*';
+  return headers;
+}
+
+const notePutUrl = (slug, path) => `/n/${enc(slug)}/note?path=${enc(path)}`;
+
+/**
+ * Send a queued update again (#153): the same PUT, headers and `If-Match`
+ * as an online save, plus `Idempotency-Key` (the operation id, so a retry
+ * after a lost response has its effect once). It never queues, never
+ * touches the local copy (the sync engine settles that) and never follows a
+ * redirect: a login redirect, a login page or a 401 throws
+ * {@link AuthRequiredError}. Other failures carry `status`, `currentSha`
+ * (412) and `retryAfter` like any request.
+ */
+export function replayUpdate(slug, path, content, { baseSha = null, idempotencyKey }, f) {
+  const headers = { ...saveHeaders({ baseSha, createOnly: false }), 'Idempotency-Key': idempotencyKey };
+  return request('PUT', notePutUrl(slug, path), { body: content, headers, replay: true }, f);
+}
+
 /**
  * Save a note's source: {path, id, sha, mtime}. `baseSha` refuses to
  * overwrite a change made elsewhere (412), `createOnly` refuses an
@@ -224,13 +283,11 @@ export async function getSource(slug, path, f = globalThis.fetch, { preferLocal 
  * fails offline like any other mutation.
  */
 export function saveNote(slug, path, content, { baseSha = null, createOnly = false, force = false, queueOffline = true } = {}, f) {
-  const headers = { ...MARKDOWN_TYPE };
-  if (baseSha) headers['If-Match'] = `"${baseSha}"`;
-  else if (createOnly) headers['If-None-Match'] = '*';
+  const headers = saveHeaders({ baseSha, createOnly });
   const q = force ? '&force=1' : '';
   const queueable = !createOnly && !force && queueOffline;
   if (queueable && !isOnline()) return queueUpdate(slug, path, content, baseSha);
-  const sent = request('PUT', `/n/${enc(slug)}/note?path=${enc(path)}${q}`, { body: content, headers }, f);
+  const sent = request('PUT', `${notePutUrl(slug, path)}${q}`, { body: content, headers }, f);
   // Plain chaining (no async wrapper): the online path adds as few turns
   // of the event loop as possible, and a new note has nothing to reconcile.
   if (createOnly) return sent;

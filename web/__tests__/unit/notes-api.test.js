@@ -4,7 +4,7 @@ import {
   deleteFolder, getFolderPrefs, setFolderPref, listTrash, restoreTrash, getNote, getSource, getRaw,
   deleteTrashEntry, setTrashRetention, purgeTrash,
   restoreTrashFolder, deleteTrashFolder,
-  saveNote, exportNotebook, exportSelection, importNotebook, createBackup, resourceStats,
+  saveNote, replayUpdate, exportNotebook, exportSelection, importNotebook, createBackup, resourceStats,
   createNotebook, renameNotebook, deleteNotebook,
   listResources, deleteResource, verifyResource, listResourceRefs, fetchResourceFromUrl, listTags, listKarakeepBookmarks,
   lockStatus, setLock, removeLock, unlock, relock,
@@ -1169,5 +1169,68 @@ describe('offline exclusions learnt from responses (#158)', () => {
     expect(isOfflineEligible('nbx', 'a.md')).toBe(false);
     await getSource('nbx', 'a.md', answer(200));
     expect(isOfflineEligible('nbx', 'a.md')).toBe(true);
+  });
+});
+
+describe('replayUpdate (#153)', () => {
+  const answer = ({ status = 200, type = 'application/json', body = { sha: 'n1' }, redirected = false, rtype = 'basic', retryAfter } = {}) => ({
+    ok: status >= 200 && status < 300,
+    status,
+    statusText: '',
+    type: rtype,
+    redirected,
+    headers: { get: (k) => (k === 'Content-Type' ? type : k === 'Retry-After' ? retryAfter ?? '' : '') },
+    json: async () => { if (body === null) throw new Error('not json'); return body; },
+  });
+  const fetchOf = (res) => jest.fn(async () => res);
+  const run = (f, extra = {}) => replayUpdate('nb', 'a b.md', 'text', { baseSha: 'base', idempotencyKey: 'op-1', ...extra }, f);
+
+  test('sends the same PUT and If-Match as an online save, plus the Idempotency-Key, without following redirects', async () => {
+    const f = fetchOf(answer());
+    expect(await run(f)).toEqual({ sha: 'n1' });
+    const online = mockFetch([{ status: 200, body: {} }]);
+    await saveNote('nb', 'a b.md', 'text', { baseSha: 'base' }, online);
+    const [url, init] = f.mock.calls[0];
+    expect(url).toBe(online.calls[0].url);
+    expect(init.method).toBe('PUT');
+    expect(init.body).toBe('text');
+    expect(init.redirect).toBe('manual');
+    expect(init.headers).toEqual({ ...online.calls[0].init.headers, 'Idempotency-Key': 'op-1' });
+    expect(init.headers['If-Match']).toBe('"base"');
+  });
+
+  test('without a base sha no If-Match is sent', async () => {
+    const f = fetchOf(answer());
+    await replayUpdate('nb', 'a.md', 'x', { idempotencyKey: 'k' }, f);
+    expect(f.mock.calls[0][1].headers['If-Match']).toBeUndefined();
+  });
+
+  test.each([
+    ['an opaque redirect', { rtype: 'opaqueredirect', status: 0 }],
+    ['a followed redirect', { redirected: true }],
+    ['a 401', { status: 401, body: { error: 'unauthenticated' } }],
+    ['an HTML page', { type: 'text/html; charset=utf-8', body: null }],
+    ['an HTML 403 from a proxy', { status: 403, type: 'text/html' }],
+    ['a 2xx that is not JSON', { type: '', body: null }],
+  ])('%s is a sign-in request, never a success or a failure', async (_n, res) => {
+    await expect(run(fetchOf(answer(res)))).rejects.toMatchObject({ authRequired: true, name: 'AuthRequiredError' });
+  });
+
+  test('429 and 5xx with a non-JSON body are server trouble, not a sign-in; Retry-After is carried', async () => {
+    await expect(run(fetchOf(answer({ status: 503, type: 'text/html', body: null, retryAfter: '12' }))))
+      .rejects.toMatchObject({ status: 503, retryAfter: '12' });
+    await expect(run(fetchOf(answer({ status: 429, type: 'text/plain', body: null })))).rejects.toMatchObject({ status: 429 });
+  });
+
+  test('a 412 keeps currentSha and a JSON 403 is an ordinary refusal', async () => {
+    await expect(run(fetchOf(answer({ status: 412, body: { error: 'x', currentSha: 'cur' } })))).rejects.toMatchObject({ status: 412, currentSha: 'cur' });
+    await expect(run(fetchOf(answer({ status: 403, body: { error: 'csrf' } })))).rejects.toMatchObject({ status: 403 });
+  });
+
+  test('offline it throws OfflineError and never touches the network', async () => {
+    setOnline(false);
+    const f = fetchOf(answer());
+    await expect(run(f)).rejects.toMatchObject({ offline: true });
+    expect(f).not.toHaveBeenCalled();
   });
 });

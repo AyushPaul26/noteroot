@@ -241,7 +241,8 @@ function makeStore({ db, codec, now, newId, log }) {
   }
 
   const NOTE_PAYLOAD = ['path', 'content', 'baseSha', 'tempId', 'serverId'];
-  const OP_PAYLOAD = ['path', 'newPath', 'tempId', 'baseSha', 'createOnly', 'lastError'];
+  // `currentSha`: the server's sha a 412 reported, for the conflict flow (#154).
+  const OP_PAYLOAD = ['path', 'newPath', 'tempId', 'baseSha', 'createOnly', 'lastError', 'currentSha'];
 
   function pick(obj, keys) {
     const out = {};
@@ -382,6 +383,48 @@ function makeStore({ db, codec, now, newId, log }) {
   }
 
   /**
+   * An `update` was applied on the server (#153), in one transaction: the
+   * operation is dropped; the note copy becomes clean at the response `sha`
+   * unless it holds text newer than `sentContent`, in which case it stays
+   * dirty and a successor update is queued when none is; later updates of
+   * the same note take `sha` as their `baseSha` (they were queued while this
+   * one was in flight, against the older sha). Resolves to `{requeued}`, or
+   * to null when the operation is gone (the store was cleared meanwhile).
+   */
+  function completeUpdate(seq, { sha, sentContent }) {
+    return serial(() => completeUpdateLocked(seq, { sha, sentContent }));
+  }
+
+  async function completeUpdateLocked(seq, { sha, sentContent }) {
+    const raw = await run(['outbox'], 'readonly', ({ outbox }) => req(outbox.get(seq)));
+    if (!raw) return null;
+    const op = await decodeOp(raw);
+    const later = (await listOutbox())
+      .filter((o) => o.seq !== seq && o.type === 'update' && o.slug === op.slug && o.path === op.path);
+    const note = await findNote(op.slug, op.path);
+    const newer = !!note && note.content !== sentContent;
+    const requeue = newer && later.length === 0;
+    const noteRec = note
+      ? (await noteRecord(op.slug, op.path, { baseSha: sha ?? null, dirty: newer || later.length > 0 })).rec
+      : null;
+    const laterRecs = sha ? await Promise.all(later.map((o) => sealOp({ ...o, baseSha: sha }))) : [];
+    const requeueRec = requeue
+      ? await sealOp({
+        type: 'update', slug: op.slug, path: op.path, baseSha: sha ?? op.baseSha,
+        opId: newId(), state: 'pending', attempts: 0, nextAttemptAt: 0, createdAt: now(),
+      })
+      : null;
+    await run(['outbox', 'notes'], 'readwrite', async ({ outbox, notes }) => {
+      await req(outbox.delete(seq));
+      if (noteRec) await req(notes.put(noteRec));
+      for (const rec of laterRecs) await req(outbox.put(rec));
+      if (requeueRec) await req(outbox.add(requeueRec));
+    });
+    log.debug('update completed', { seq, requeued: requeue });
+    return { requeued: requeue };
+  }
+
+  /**
    * Move crash-pad drafts (localStorage `nr.pad.<slug>.<path>`) into the
    * store as dirty local copies. A key is removed only after the copy is
    * read back equal. A draft whose note already has a dirty local copy, an
@@ -446,9 +489,11 @@ function makeStore({ db, codec, now, newId, log }) {
   }
 
   async function clearLocked(slug) {
-    await run(['notes', 'tree', 'outbox', 'conflicts'], 'readwrite', async (st) => {
+    await run(['notes', 'tree', 'outbox', 'conflicts', 'meta'], 'readwrite', async (st) => {
       if (slug === undefined) {
-        await Promise.all(Object.values(st).map((s) => req(s.clear())));
+        // The schema version in `meta` stays; the account the data belongs to goes with it.
+        await Promise.all([st.notes, st.tree, st.outbox, st.conflicts].map((s) => req(s.clear())));
+        await req(st.meta.delete('owner'));
         return;
       }
       const [noteIds, ops, conf] = await Promise.all([
@@ -464,6 +509,49 @@ function makeStore({ db, codec, now, newId, log }) {
     log.debug('local records cleared', { scope: slug === undefined ? 'all' : 'notebook' });
   }
 
+  /**
+   * The account (session user name) the local data belongs to, or null
+   * (#153): replay never sends one account's queued edits under another.
+   */
+  async function getOwner() {
+    const rec = await run(['meta'], 'readonly', ({ meta }) => req(meta.get('owner')));
+    return rec?.value ?? null;
+  }
+
+  function setOwner(user) {
+    return serial(() => run(['meta'], 'readwrite', ({ meta }) => req(meta.put({ name: 'owner', value: user }))).then(() => undefined));
+  }
+
+  /**
+   * Make `user` the account the local data belongs to (#153). Resolves to
+   * `'same'` (already theirs), `'claimed'` (no owner was recorded),
+   * `'replaced'` (another owner held no unsynced work: dirty copies, queued
+   * operations, conflicts. Their clean copies are cleared with the owner, so
+   * nothing of that account stays) or `'foreign'` (another owner has
+   * unsynced work: nothing is changed).
+   */
+  function claimAccount(user) {
+    // One readwrite transaction over every store involved, in the serialized
+    // writer: the count of unsynced work and the clear cannot be separated by
+    // an edit another tab queues (IndexedDB orders the two transactions).
+    return serial(() => run(['notes', 'tree', 'outbox', 'conflicts', 'meta'], 'readwrite', async (st) => {
+      const rec = await req(st.meta.get('owner'));
+      const owner = rec?.value ?? null;
+      if (owner === user) return 'same';
+      if (!owner) {
+        await req(st.meta.put({ name: 'owner', value: user }));
+        return 'claimed';
+      }
+      const [dirtyNotes, outbox, conflicts] = await Promise.all([
+        req(st.notes.index('dirty').count(1)), req(st.outbox.count()), req(st.conflicts.count()),
+      ]);
+      if (dirtyNotes || outbox || conflicts) return 'foreign';
+      await Promise.all([st.notes, st.tree, st.outbox, st.conflicts].map((s) => req(s.clear())));
+      await req(st.meta.put({ name: 'owner', value: user }));
+      return 'replaced';
+    }));
+  }
+
   async function schemaVersion() {
     const rec = await run(['meta'], 'readonly', ({ meta }) => req(meta.get('schemaVersion')));
     return rec?.value;
@@ -471,8 +559,8 @@ function makeStore({ db, codec, now, newId, log }) {
 
   return {
     getNote: findNote, listNotes, listDirty, putNote, removeNote,
-    enqueue, listOutbox, updateOp, completeOp,
-    importCrashPad, schemaVersion, countUnsynced, clear,
+    enqueue, listOutbox, updateOp, completeOp, completeUpdate,
+    importCrashPad, schemaVersion, countUnsynced, clear, getOwner, setOwner, claimAccount,
     close: () => db.close(),
   };
 }

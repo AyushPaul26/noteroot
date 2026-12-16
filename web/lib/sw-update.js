@@ -9,8 +9,8 @@
  *
  * Events on `target`: `nr:update-waiting` (detail `{replaying}`) when a
  * worker is waiting, so the UI can offer "Reload now" while a long replay
- * runs; `nr:replay-finished` (fired by the replay code, #153) releases a
- * waiting worker.
+ * runs; `nr:replay-finished` (fired by the sync engine in every tab when any
+ * tab's replay ends, #153) releases a waiting worker.
  */
 
 export const RELOAD_STAMP_KEY = 'nr.swReloadAt';
@@ -21,7 +21,8 @@ export const PENDING_TEXT = 'A new version is ready. It installs when syncing ha
 /**
  * @param {object} o
  * @param {ServiceWorkerContainer} o.container  navigator.serviceWorker
- * @param {() => boolean} [o.isReplaying]       true while a replay runs
+ * @param {() => (boolean|Promise<boolean>)} [o.isReplaying]  true while a
+ *   replay runs in any tab (sync or async; a rejection counts as true)
  * @param {HTMLElement|null} [o.banner]         notice element with
  *   `[data-update-reload]` and `[data-update-dismiss]` buttons
  * @param {EventTarget} o.target                window
@@ -53,15 +54,44 @@ export function createSwUpdater({
     return true;
   }
 
-  function onWaiting(worker) {
-    waiting = worker;
-    const replaying = Boolean(isReplaying());
+  function decide(worker, verdict) {
+    // The replay may have finished, or the user accepted, while the
+    // predicate was being answered.
+    if (waiting !== worker) return;
+    const replaying = Boolean(verdict);
     target.dispatchEvent(new CustomEvent('nr:update-waiting', { detail: { replaying } }));
     if (!replaying) acceptUpdate();
     else showNotice(PENDING_TEXT, 'Update now');
   }
 
-  target.addEventListener('nr:replay-finished', () => acceptUpdate());
+  function onWaiting(worker) {
+    waiting = worker;
+    const verdict = isReplaying();
+    if (typeof verdict?.then !== 'function') {
+      decide(worker, verdict);
+      return;
+    }
+    // An answer that cannot be had counts as "replaying": holding the worker
+    // is safe, and the replay-finished event or the user releases it.
+    verdict.then((v) => decide(worker, v), () => decide(worker, true));
+  }
+
+  // Another run may already have started by the time the event arrives
+  // (tabs replay one after the other), so the predicate is asked again.
+  function release() {
+    if (!waiting) return;
+    const worker = waiting;
+    const verdict = isReplaying();
+    if (typeof verdict?.then !== 'function') {
+      if (!verdict) acceptUpdate();
+      return;
+    }
+    verdict.then((v) => v, () => false).then((v) => {
+      if (!v && waiting === worker) acceptUpdate();
+    });
+  }
+
+  target.addEventListener('nr:replay-finished', release);
 
   function recentlyReloaded() {
     try {

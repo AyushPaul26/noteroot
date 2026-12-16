@@ -45,6 +45,12 @@ const dirty = new Set();
 
 const keyOf = (slug, path) => `${slug}\n${path}`;
 
+function newOpId() {
+  const b = new Uint8Array(16);
+  globalThis.crypto.getRandomValues(b);
+  return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+}
+
 function defaultLog() {
   return { debug: (...a) => console.debug('[offline-writes]', ...a), warn: (...a) => console.warn('[offline-writes]', ...a) };
 }
@@ -52,7 +58,11 @@ function defaultLog() {
 /**
  * Wire the module: `getStore()` resolves to the open local store or null,
  * `fetchEncryptionStatus(slug)` asks the server for `{enabled}`,
- * `storage` is a localStorage-like object for the plain-notebook marker.
+ * `storage` is a localStorage-like object for the plain-notebook marker,
+ * `currentUser()` the session user last read (null: no accounts, no check) and
+ * `onAccountMismatch()` is told when an edit is refused for another account's
+ * unsynced changes, and `onAccountReplaced()` when another account took over an
+ * empty store (the app deletes the offline read cache then).
  */
 export function configureOfflineWrites(config) {
   unsubscribe?.();
@@ -189,6 +199,45 @@ export function isNetworkError(e) {
   return e instanceof TypeError && e.status === undefined;
 }
 
+/** Shown where an offline edit is refused because another account's unsynced changes are stored here. */
+export const ACCOUNT_MISMATCH_MESSAGE = 'Unsynced changes from another account are stored on this device. Resolve them before editing offline.';
+
+/** Another account's unsynced changes are on this device (#153): nothing is queued. */
+export class AccountMismatchError extends OfflineError {
+  constructor() {
+    super(ACCOUNT_MISMATCH_MESSAGE);
+    this.name = 'AccountMismatchError';
+    this.accountMismatch = true;
+  }
+}
+
+/**
+ * The local data must follow the account that works on this device. With
+ * the session user known (`currentUser()`; null where there are no accounts
+ * means no check): another account's data without unsynced work is replaced
+ * silently (the store clears it and records the new owner); with unsynced
+ * work the edit is refused and `onAccountMismatch` lets the app offer to
+ * keep or discard it.
+ */
+async function guardAccount(store, slug) {
+  const user = cfg.currentUser?.();
+  if (!user) return;
+  const claimed = await store.claimAccount(user);
+  if (claimed === 'replaced') {
+    // Nothing of the previous account may stay: its read cache goes (the app's
+    // hook), the in-memory markers are dropped, and the notebook being edited
+    // is known plain from the check that just passed.
+    dirty.clear();
+    await cfg.onAccountReplaced?.();
+    forgetPlain(null);
+    markPlain(slug);
+  }
+  if (claimed !== 'foreign') return;
+  cfg.log.warn('offline edit refused, unsynced changes of another account are stored here');
+  cfg.onAccountMismatch?.();
+  throw new AccountMismatchError();
+}
+
 /**
  * Keep an update on this device. Resolves to the "queued" result; throws
  * the exclusion error, an {@link OfflineError} (no store, notebook not
@@ -202,12 +251,21 @@ export async function queueUpdate(slug, path, content, baseSha) {
   const known = await protectionKnown(slug);
   assertOfflineEligible(slug, path); // the check may just have found a protection
   if (!known) throw new OfflineError(UNKNOWN_PROTECTION_MESSAGE);
+  await guardAccount(store, slug);
   const sha = baseSha ? { baseSha } : {};
-  const pending = (await store.listOutbox())
+  let pending = (await store.listOutbox())
     .find((o) => o.type === 'update' && o.slug === slug && o.path === path && o.state === 'pending');
+  // An update that was tried before may have reached the server with its
+  // response lost. New text under the same Idempotency-Key would be answered
+  // 422, so the key changes; the baseSha stays the original one. If the first
+  // send had landed, the replay ends in a 412 conflict (never a duplicate).
+  // An operation that finished meanwhile (another tab replayed it) is gone:
+  // the edit is then queued as a new operation.
+  const rotated = pending?.attempts > 0 ? newOpId() : null;
+  if (rotated && !(await store.updateOp(pending.seq, { opId: rotated }))) pending = null;
   if (pending) {
     await store.putNote(slug, path, { content, dirty: true });
-    cfg.log.debug('update coalesced', { opId: pending.opId });
+    cfg.log.debug('update coalesced', { opId: rotated ?? pending.opId, rotated: !!rotated });
   } else {
     const { opId } = await store.enqueue(
       { type: 'update', slug, path, ...sha },

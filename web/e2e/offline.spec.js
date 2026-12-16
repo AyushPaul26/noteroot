@@ -284,7 +284,9 @@ test('offline, the E shortcut opens the editor for a note kept on this device (#
 });
 
 test('a note edited offline is saved on this device and queued, reopens with the local text, and nothing is lost (#151)', async ({ page, context }) => {
-  await put('offline-edit.md', '# Offline edit\n\nServer text.\n');
+  // Complete frontmatter, so opening the note does not rewrite it on the server
+  // (the header fix would move the sha under the cached copy the edit starts from).
+  await put('offline-edit.md', '---\nid: 01ABCDEFGHJKMNPQRSTVWXYZ01\ntitle: Offline edit\ncreated: 2026-01-01T00:00\nupdated: 2026-01-01T00:00\n---\n\n# Offline edit\n\nServer text.\n');
   await openApp(page);
   await page.locator('#tree [data-path="offline-edit.md"]').click();
   await expect(page.locator('#note')).toContainText('Server text.');
@@ -318,11 +320,22 @@ test('a note edited offline is saved on this device and queued, reopens with the
   }));
   expect(await readOutbox()).toEqual([{ type: 'update', slug: SLUG, state: 'pending' }]);
 
-  // Back online: replay is #153, so the edit is still queued, not dropped or faked as synced.
+  // Back online (#153): the queued update is sent once, with its operation id as
+  // Idempotency-Key, leaves the outbox, and the server now holds the new text.
+  const sent = [];
+  page.on('request', (r) => {
+    if (r.method() === 'PUT' && r.url().includes('/note?path=offline-edit.md')) sent.push(r.headers());
+  });
   await context.setOffline(false);
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect.poll(readOutbox, { timeout: 15000 }).toEqual([]);
+  expect(sent).toHaveLength(1);
+  expect(sent[0]['idempotency-key']).toMatch(/^[A-Za-z0-9._:-]{1,128}$/);
+  expect(sent[0]['if-match']).toMatch(/^"[0-9a-f]{64}"$/);
+  const raw = await (await fetch(`${BASE}/n/${SLUG}/raw?path=offline-edit.md`)).text();
+  expect(raw).toContain('Written without a connection.');
+  await expect(page.locator('#unsynced-banner')).toHaveCount(0); // the formatted view is back
   await expect(page.locator('#note')).toContainText('Written without a connection.');
-  expect(await readOutbox()).toHaveLength(1);
 });
 
 test('offline, the second pane is read-only and says why a note is missing', async ({ page, context }) => {
