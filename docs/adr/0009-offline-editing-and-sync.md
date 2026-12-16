@@ -23,7 +23,7 @@ Offline today is read-only (#118):
   thumbnails and the notebook list in the Cache Storage bucket
   `noteroot-offline-v1` (network first, cached copy only when the network
   fails, served with `X-Noteroot-Served-From: offline-cache`). Static assets
-  are precached in `noteroot-static-v1`.
+  are precached in `noteroot-static-v6-<hash>`.
 - `web/lib/notes-api.js` `request()` is the mutation chokepoint: every
   non-GET call made while `isOnline()` is false throws `OfflineError`
   (`OFFLINE_WRITE_MESSAGE`, `web/lib/offline.js`) before reaching the network.
@@ -360,7 +360,31 @@ decision**.
   notebooks are skipped individually.
 - **Real-time collaboration and a change-feed:** not built.
 
-### Service worker upgrade safety (#160)
+### Service worker upgrade safety (#160) — implemented
+
+Decisions as built (static cache `noteroot-static-v6-<hash>`):
+
+- `web/lib/offline-store.js` (dynamically imported) and the new
+  `web/lib/sw-update.js` are in `STATIC_ASSETS`; `sw.test.js` checks that
+  dynamically imported offline modules are listed.
+- `install` no longer calls `skipWaiting()`; the worker listens for
+  `{type:'SKIP_WAITING'}`. `sw-update.js` posts it at once when
+  `isReplaying()` is false, else after the `nr:replay-finished` window event;
+  it fires `nr:update-waiting` ({replaying}) and exposes `acceptUpdate()` for a
+  "Reload now" choice. #153 supplies the real `isReplaying`.
+- After takeover the page shows a dismissible banner and never reloads by
+  itself; a sessionStorage stamp prevents a reload loop.
+- Schema upgrades must be backward compatible within a page lifetime;
+  `offline-store.js` closes its connection on `versionchange` (already so,
+  covered by an existing test).
+- Cache cleanup never touches IndexedDB (tripwire test); mutations are never
+  intercepted; redirected or HTML answers for note URLs are never cached.
+- Open question 7 is resolved: wait for replay end, plus an explicit accept.
+- E2E: a second worker version is simulated by registering a second script
+  URL (`sw.js` with a query string) in the same scope, because Playwright
+  cannot rewrite the worker update fetch.
+
+Original plan:
 
 - New `web/lib` modules are added to `STATIC_ASSETS` in `web/sw.js`
   (`cache.addAll` is all-or-nothing, so a missing entry breaks install for

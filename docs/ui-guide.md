@@ -934,7 +934,7 @@ keys in the current browser.
 
 The offline copies (see Offline mode, above) are not `localStorage` keys: they
 live in the browser's Cache Storage (`noteroot-offline-v1` for notes and
-images, `noteroot-static-v2` for the app itself). Exporting, importing or
+images, `noteroot-static-v6-…` for the app itself). Exporting, importing or
 resetting preferences does not touch them; Settings → *Offline* → **Clear
 cache** empties the first.
 

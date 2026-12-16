@@ -107,7 +107,7 @@ test('the manifest is served and valid, and the service worker controls the page
   }
   expect(await page.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true);
   // Everything precached at install is in the static cache.
-  const cached = await page.evaluate(async () => (await (await caches.open((await caches.keys()).find((k) => k.startsWith('noteroot-static-v5-')))).keys()).map((r) => new URL(r.url).pathname));
+  const cached = await page.evaluate(async () => (await (await caches.open((await caches.keys()).find((k) => k.startsWith('noteroot-static-v6-')))).keys()).map((r) => new URL(r.url).pathname));
   expect(cached).toEqual(expect.arrayContaining(['/', '/app.js', '/manifest.json', '/icons/icon-192.png', '/icons/apple-touch-icon.png', '/lib/install.js', '/plugins/index.js', '/plugins/calendar/plugin.js', '/plugins/pomodoro/plugin.js']));
 });
 
@@ -157,6 +157,36 @@ test('the install entry stays hidden until beforeinstallprompt, then installs on
   await page.click('#install-app');
   await expect(page.locator('#install-row')).toBeHidden();
   expect(await page.evaluate(() => window.__promptCalls)).toBe(1);
+});
+
+test('a second worker version waits, then takes over and offers a reload without reloading by itself (#160)', async ({ page }) => {
+  await openApp(page);
+  // Registering the same worker under another script URL (same scope) is a new
+  // version for the browser: it installs next to the controlling one and waits.
+  // (Playwright cannot rewrite the worker's own update fetch.)
+  await page.evaluate(() => {
+    window.__sameDocument = true;
+    window.__updateWaiting = [];
+    window.addEventListener('nr:update-waiting', (e) => window.__updateWaiting.push(e.detail));
+  });
+  await expect(page.locator('#update-banner')).toBeHidden();
+  const before = await page.evaluate(() => navigator.serviceWorker.getRegistration().then((r) => r.active.scriptURL));
+  await page.evaluate(() => navigator.serviceWorker.register('/sw.js?v=2'));
+  // The updater posts SKIP_WAITING (no replay is running), so the new worker takes over.
+  await expect(page.locator('#update-banner')).toBeVisible();
+  await expect(page.locator('#update-banner')).toContainText('A new version is ready. Reload to use it.');
+  expect(await page.evaluate(() => window.__updateWaiting)).toEqual([{ replaying: false }]);
+  // No automatic reload: the same document is still here.
+  expect(await page.evaluate(() => window.__sameDocument)).toBe(true);
+  expect(before).toContain('/sw.js');
+  // Dismiss hides it; the app still works on its old assets.
+  await page.click('#update-banner [data-update-dismiss]');
+  await expect(page.locator('#update-banner')).toBeHidden();
+  await expect(page.locator('#brand')).toBeVisible();
+  // Reload picks up the new worker and no notice comes back (no reload loop).
+  await page.reload();
+  await waitForTree(page);
+  await expect(page.locator('#update-banner')).toBeHidden();
 });
 
 test('an enabled plugin loads and mounts with the network off after one online visit (#180)', async ({ page, context }) => {

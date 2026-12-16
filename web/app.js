@@ -10,6 +10,7 @@ import {
 } from '/lib/vim-mode.js';
 import { fetchPanels, renderPanelChips } from '/lib/panels.js';
 import { decidePaste, getHtml, getPlainText } from '/lib/paste.js';
+import { createSwUpdater } from '/lib/sw-update.js';
 import { getUiPluginEnabled, setUiPluginEnabled, syncUiPlugins, destroyAllUiPlugins, stopUiPlugin } from '/lib/ui-plugins.js';
 import { createRegistry } from '/lib/plugin-registry.js';
 import { UI_PLUGINS } from '/plugins/index.js';
@@ -8930,7 +8931,17 @@ fetchIntegrationStatus()
 // --- PWA service worker registration ---
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register("/sw.js").catch((e) => console.warn("[sw] service worker registration failed; offline support unavailable", e));
+    // #160: a new worker waits until no replay runs (#153 supplies the real
+    // isReplaying), then takes over; the user reloads from the notice.
+    const swUpdater = createSwUpdater({
+      container: navigator.serviceWorker,
+      target: window,
+      banner: $("update-banner"),
+      storage: window.sessionStorage,
+      isReplaying: () => false,
+    });
+    navigator.serviceWorker.register("/sw.js").then((reg) => swUpdater.watch(reg))
+      .catch((e) => console.warn("[sw] service worker registration failed; offline support unavailable", e));
   });
 }
 

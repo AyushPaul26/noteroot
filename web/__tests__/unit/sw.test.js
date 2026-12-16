@@ -85,6 +85,14 @@ describe('precache list', () => {
     expect(graph.filter((u) => !STATIC_ASSETS.includes(u))).toEqual([]);
   });
 
+  test('lists the modules app.js reaches only through a dynamic import() of an offline module (#160)', () => {
+    const app = readFileSync(join(webDir, 'app.js'), 'utf8');
+    const dynamic = [...app.matchAll(/import\(\s*['"](\/lib\/[^'"]+)['"]\s*\)/g)].map((m) => m[1]);
+    expect(dynamic).toContain('/lib/offline-store.js');
+    for (const u of dynamic.filter((x) => /offline|sw-update/.test(x))) expect(STATIC_ASSETS).toContain(u);
+    expect(STATIC_ASSETS).toEqual(expect.arrayContaining(['/lib/offline-store.js', '/lib/sw-update.js']));
+  });
+
   test('covers the page shell, manifest and every icon the manifest or HTML names', () => {
     const icons = manifest.icons.map((i) => i.src);
     const linked = [...indexHtml.matchAll(/(?:href|src)="(\/[^"]+)"/g)].map((m) => m[1]);
@@ -107,13 +115,23 @@ describe('precache list', () => {
 });
 
 describe('install and activate', () => {
-  test('install precaches every asset into the static cache, then takes over', async () => {
+  test('install precaches every asset into the static cache and does not take over by itself (#160)', async () => {
     const sw = loadSw();
     let waited;
     sw.listeners.install({ waitUntil: (p) => { waited = p; } });
     await waited;
     expect(sw.cacheStore.get(sw.STATIC_CACHE).size).toBe(sw.STATIC_ASSETS.length);
-    expect(sw.self.skipWaiting).toHaveBeenCalled();
+    expect(sw.self.skipWaiting).not.toHaveBeenCalled();
+  });
+
+  test('only a SKIP_WAITING message activates a waiting worker; other messages are ignored', () => {
+    const sw = loadSw();
+    sw.listeners.message({ data: { type: 'something-else' } });
+    sw.listeners.message({ data: null });
+    sw.listeners.message({});
+    expect(sw.self.skipWaiting).not.toHaveBeenCalled();
+    sw.listeners.message({ data: { type: 'SKIP_WAITING' } });
+    expect(sw.self.skipWaiting).toHaveBeenCalledTimes(1);
   });
 
   test('a failed precache fails install and leaves the old worker and caches alone', async () => {
@@ -255,5 +273,95 @@ describe('fetch', () => {
     sw.listeners.fetch(d);
     await respond(d);
     expect(sw.cacheStore.get(sw.OFFLINE_CACHE).has('/n/a/tags')).toBe(false);
+  });
+});
+
+describe('upgrade safety and cache hygiene (#160)', () => {
+  afterEach(() => { delete globalThis.indexedDB; });
+
+  test('install and activate never touch IndexedDB, only Cache Storage', async () => {
+    const trip = new Proxy({}, { get(_, k) { throw new Error(`indexedDB.${String(k)} touched`); } });
+    globalThis.indexedDB = trip;
+    const store = new Map([['noteroot-static-v1', new Map()], ['noteroot-offline-v1', new Map([['/n/a/note', new Response('n')]])]]);
+    const sw = loadSw({ cacheStore: store });
+    sw.self.indexedDB = trip;
+    let waited;
+    sw.listeners.install({ waitUntil: (p) => { waited = p; } });
+    await waited;
+    sw.listeners.activate({ waitUntil: (p) => { waited = p; } });
+    await waited;
+    sw.listeners.message({ data: { type: 'SKIP_WAITING' } });
+    expect(store.has('noteroot-static-v1')).toBe(false);
+    expect(store.get('noteroot-offline-v1').has('/n/a/note')).toBe(true);
+  });
+
+  test.each(['POST', 'PUT', 'PATCH', 'DELETE'])('%s is never intercepted or cached, for a note, an api and a static URL', async (method) => {
+    const sw = loadSw();
+    for (const path of ['/n/a/note?path=x.md', '/api/v1/notebooks', '/n/a/tree', '/app.js', '/lib/new.js']) {
+      const ev = fetchEvent(path, { method });
+      sw.listeners.fetch(ev);
+      expect(ev.respondWith).not.toHaveBeenCalled();
+    }
+    await new Promise((r) => setImmediate(r));
+    expect(sw.fetchFn).not.toHaveBeenCalled();
+    expect(sw.cacheStore.size).toBe(0);
+  });
+
+  const redirected = (res) => { Object.defineProperty(res, 'redirected', { value: true }); return res; };
+  const html = () => new Response('<html>login</html>', { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+
+  test('a redirected 200 HTML answer for a note is passed through, not stored, and the cached note survives', async () => {
+    const sw = loadSw();
+    sw.fetchFn.mockImplementation(async () => new Response('# Note', { headers: { 'Content-Type': 'text/markdown' } }));
+    const first = fetchEvent('/n/a/note?path=x.md');
+    sw.listeners.fetch(first);
+    await respond(first);
+    expect(sw.cacheStore.get(sw.OFFLINE_CACHE).has('/n/a/note')).toBe(true);
+
+    const login = redirected(html());
+    sw.fetchFn.mockImplementation(async () => login);
+    const second = fetchEvent('/n/a/note?path=x.md');
+    sw.listeners.fetch(second);
+    const live = await respond(second);
+    expect(live).toBe(login);
+    expect(await live.text()).toContain('login');
+    expect(await (await sw.caches.match(second.request, { cacheName: sw.OFFLINE_CACHE })).text()).toBe('# Note');
+
+    sw.fetchFn.mockImplementation(async () => { throw new TypeError('offline'); });
+    const third = fetchEvent('/n/a/note?path=x.md');
+    sw.listeners.fetch(third);
+    const served = await respond(third);
+    expect(served.headers.get('X-Noteroot-Served-From')).toBe('offline-cache');
+    expect(await served.text()).toBe('# Note');
+  });
+
+  test.each(['/n/a/note', '/n/a/tree', '/n/a/tags', '/api/v1/notebooks'])('an HTML answer (no redirect flag) for %s is not stored', async (path) => {
+    const sw = loadSw();
+    sw.fetchFn.mockImplementation(async () => html());
+    const ev = fetchEvent(path);
+    sw.listeners.fetch(ev);
+    expect(await (await respond(ev)).text()).toContain('login');
+    expect(sw.cacheStore.get(sw.OFFLINE_CACHE)?.has(path) ?? false).toBe(false);
+  });
+
+  test('a redirected answer for a static URL is not stored in the static cache', async () => {
+    const sw = loadSw({ fetchImpl: async () => redirected(new Response('login page')) });
+    const ev = fetchEvent('/lib/new.js');
+    sw.listeners.fetch(ev);
+    expect(await (await respond(ev)).text()).toBe('login page');
+    await new Promise((r) => setImmediate(r));
+    expect(sw.cacheStore.get(sw.STATIC_CACHE)?.has('/lib/new.js') ?? false).toBe(false);
+  });
+
+  test('an offline note that was only ever answered with a login page is not served', async () => {
+    const sw = loadSw();
+    sw.fetchFn.mockImplementation(async () => redirected(html()));
+    const a = fetchEvent('/n/a/note');
+    sw.listeners.fetch(a);
+    await respond(a);
+    sw.fetchFn.mockImplementation(async () => { throw new TypeError('offline'); });
+    const b = fetchEvent('/n/a/note');
+    sw.listeners.fetch(b);
+    await expect(respond(b)).rejects.toThrow('offline and not cached');
   });
 });

@@ -22,7 +22,7 @@ const PLUGIN_ASSETS = [
 
 // The plugin version is a hash of the plugin files: a changed plugin file gets a new
 // cache name, and the old one is deleted on activate (#180).
-const STATIC_CACHE = `noteroot-static-v5-${PLUGIN_VERSION}`;
+const STATIC_CACHE = `noteroot-static-v6-${PLUGIN_VERSION}`;
 const OFFLINE_CACHE = "noteroot-offline-v1";
 // app.js is loaded as `<script type="module">`: the browser must fetch
 // its entire static `import` graph before any of it can run, so every
@@ -65,6 +65,7 @@ const STATIC_ASSETS = [
   "/lib/mobile.js",
   "/lib/notes-api.js",
   "/lib/offline-policy.js",
+  "/lib/offline-store.js",
   "/lib/offline.js",
   "/lib/panels.js",
   "/lib/paste.js",
@@ -79,6 +80,7 @@ const STATIC_ASSETS = [
   "/lib/storage-capabilities.js",
   "/lib/storage-change.js",
   "/lib/storage-status.js",
+  "/lib/sw-update.js",
   "/lib/table-dialog.js",
   "/lib/table-tools.js",
   "/lib/tables.js",
@@ -131,11 +133,25 @@ function isOfflineCacheable(pathname) {
   return OFFLINE_GET_RE.test(pathname) || OFFLINE_RESOURCE_RE.test(pathname) || OFFLINE_NOTEBOOKS_RE.test(pathname);
 }
 
+// A new worker waits instead of taking over at once (#160): taking over
+// mid-replay could swap the assets under a running page. A first install
+// has no waiting worker, so it still activates immediately. The page
+// (lib/sw-update.js) asks for activation with SKIP_WAITING once no replay
+// is running, or when the user accepts the update.
 self.addEventListener("install", (event) => {
-  event.waitUntil(
-    caches.open(STATIC_CACHE).then((cache) => cache.addAll(STATIC_ASSETS)).then(() => self.skipWaiting()),
-  );
+  event.waitUntil(caches.open(STATIC_CACHE).then((cache) => cache.addAll(STATIC_ASSETS)));
 });
+
+self.addEventListener("message", (event) => {
+  if (event.data?.type === "SKIP_WAITING") self.skipWaiting();
+});
+
+// What must never be kept: a redirected answer (the auth redirect to the
+// login page, followed by fetch) and an HTML page where data was asked for
+// (a login page served with 200). The page still gets the live response.
+function isKeepable(response) {
+  return !response.redirected && !(response.headers.get("Content-Type") || "").startsWith("text/html");
+}
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
@@ -166,7 +182,7 @@ async function networkFirstOffline(request) {
     if (lockProtected) {
       const cache = await caches.open(OFFLINE_CACHE);
       await cache.delete(request);
-    } else if (response.ok && response.status !== 202) {
+    } else if (response.ok && response.status !== 202 && isKeepable(response)) {
       // 202 is a progress answer (tags while the index builds, #222),
       // not content worth serving offline.
       const cache = await caches.open(OFFLINE_CACHE);
@@ -218,7 +234,7 @@ self.addEventListener("fetch", (event) => {
   event.respondWith(
     caches.match(request).then((cached) => {
       const fetched = fetch(request).then((response) => {
-        if (response.ok) {
+        if (response.ok && !response.redirected) {
           const clone = response.clone();
           caches.open(STATIC_CACHE).then((cache) => cache.put(request, clone));
         }
