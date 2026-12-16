@@ -117,7 +117,8 @@ Settings → Sidebar has a **Sidebar sections shown** group of checkboxes
 (#277), one per section: Daily Notes, Tags, Collections, and any section added
 later. Each is a labelled checkbox you can reach with the keyboard; clear it
 to remove that section's entry from the sidebar. **Trash** is always shown:
-its checkbox is checked, disabled and described as *Always shown*. Hiding only
+its checkbox is checked, disabled and described as *Always shown*. On phones this also removes the section's tab from the dock
+([Appearance and layout](#appearance-and-layout)). Hiding only
 removes the sidebar entry; the notes, routes, search and links keep working.
 
 The choice is stored per user on the server (`user-prefs.json` in the data
@@ -741,6 +742,25 @@ offered); choosing one activates it. This replaces the Plugins-only 🧩 menu
   - **Copy**, **History** and **Edit** in the note bar collapse into one **⋯**
     dropdown (`#noteactionsbtn`). On wider windows they are separate buttons
     (Edit now carries the ✎ icon).
+  - **One view at a time** ([ADR 0011](adr/0011-phone-sheet-dock.md)). The
+    drawer and the note panel each show a single view and switch between
+    them on a bottom tab bar (the dock: 56 px tabs with icon and label, an
+    accent bar on the selected tab, clear of the home-indicator area).
+    - **Drawer:** *Notes* is the main view and takes the whole sheet: pins,
+      the multi-select bar, tree tools and the notebook tree. *Daily*, *Tags*,
+      *Collections* and *Trash* are the other tabs, each a full view.
+    - **Note panel** (full width on phones): *Contents* (table of contents,
+      main view), *Links* (outgoing links and backlinks), *Tags* and *Info*
+      (source and frontmatter).
+    - A tab is shown only while its section has something to show and is not
+      switched off in Settings → Sidebar ([Hiding sections](#hiding-sections));
+      with fewer than two views the bar is hidden. If the open view
+      disappears, the first available one is shown.
+    - The tabs form a tab list: **←**/**→** move between tabs (wrapping),
+      **Home**/**End** jump to the first/last.
+    - The fold toggles of Daily, Tags, Collections and Trash are ignored on
+      phones (a view is always shown open); the saved state applies again on
+      wider windows. A sheet opens on its main view after a reload.
 
 ## Offline mode
 

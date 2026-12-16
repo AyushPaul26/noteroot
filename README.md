@@ -574,6 +574,7 @@ Architecture decisions live in `docs/adr/`:
 - `0008` — grounded AI assistant as an out-of-process sidecar (#237; implementation #238-#244, proposed)
 - `0009` — offline editing with an IndexedDB store and outbox, superseding 0001 (#149; implementation #150-#162; conflict handling and at-rest mechanism proposed)
 - `0010` — plugins vs integrations and the front-end plugin model (#178; implementation #179-#183)
+- `0011` — phone sheets show one view at a time, switched from a bottom dock (sidebar: Notes, Daily, Tags, Collections, Trash; note panel: Contents, Links, Tags, Info)
 
 Full reference: `docs/architecture.md`. Also `docs/design/ai-assistant.md`, `docs/storage-compatibility.md`, `docs/threat-model.md` and `docs/schema/frontmatter.json`.
 

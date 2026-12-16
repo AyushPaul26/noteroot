@@ -52,6 +52,7 @@ import { tableMenuItems, applyTableEdit, replaceText, cursorLineCol } from '/lib
 import { editTableAid } from '/lib/table-dialog.js';
 import { renderTopbarSettings } from '/lib/topbar-settings.js';
 import { applySidebarVisibility, renderSidebarVisibility } from '/lib/sidebar-visibility.js';
+import { createDock } from '/lib/sheet-dock.js';
 import { createStorageStatus, recovered, STORAGE_BANNER_TEXT } from '/lib/storage-status.js';
 import { renderCapabilities } from '/lib/storage-capabilities.js';
 import {
@@ -592,7 +593,7 @@ async function refreshNoteCacheStatus() {
 let tagsSeq = 0;
 
 function drawTagsCollapsed() {
-  const on = getTagsCollapsed();
+  const on = getTagsCollapsed() && !isPhone(); // the phone dock shows it whole (ADR 0011)
   $("tags-list").hidden = on;
   $("tags-caret").textContent = on ? "▸" : "▾";
   $("tags-toggle").setAttribute("aria-expanded", String(!on));
@@ -760,7 +761,7 @@ let collectionViewSeq = 0;
 let collectionItems = [];
 
 function drawCollectionsCollapsed() {
-  const on = getCollectionsCollapsed();
+  const on = getCollectionsCollapsed() && !isPhone(); // the phone dock shows it whole (ADR 0011)
   $("collections-list").hidden = on;
   $("collections-caret").textContent = on ? "▸" : "▾";
   $("collections-toggle").setAttribute("aria-expanded", String(!on));
@@ -1234,7 +1235,7 @@ async function refreshDailyNotes() {
 // section is") — same persisted-across-reload fold state, not just the
 // same look.
 function drawDailyNotesCollapsed() {
-  const on = getDailyNotesCollapsed();
+  const on = getDailyNotesCollapsed() && !isPhone(); // the phone dock shows it whole (ADR 0011)
   $("daily-notes-list").hidden = on;
   $("daily-notes-caret").textContent = on ? "▸" : "▾";
   $("daily-notes-toggle").setAttribute("aria-expanded", String(!on));
@@ -6167,7 +6168,7 @@ function trashRow(en) {
 }
 
 function drawTrashCollapsed() {
-  const on = getTrashCollapsed();
+  const on = getTrashCollapsed() && !isPhone(); // the phone dock shows it whole (ADR 0011)
   $("trash-sidebar-list").hidden = on;
   $("trash-caret").textContent = on ? "▸" : "▾";
   $("trash-toggle").setAttribute("aria-expanded", String(!on));
@@ -7259,10 +7260,44 @@ function syncPhoneLayout() {
     delete document.body.dataset.phone;
     closeSearchPopup();
   }
+  drawTagsCollapsed();
+  drawCollectionsCollapsed();
+  drawDailyNotesCollapsed();
+  drawTrashCollapsed();
   setView(view);
   applyTopbarLayout(getTopbarLayout());
 }
 syncPhoneLayout();
+
+// Phone sheets (ADR 0011): the tree and the table of contents take the whole
+// sheet; the other sections are views on a bottom tab bar. The dock exists on
+// every screen size; style.css only acts on it in the phone layout.
+const dockBySheet = {
+  sidebar: createDock({
+    root: $("sidebar"),
+    label: "Sidebar views",
+    views: [
+      {
+        id: "notes", label: "Notes", icon: "🗒", always: true,
+        els: ["bookmarks-section", "multi-bar", "tree-tools", "tree-locked", "tree", "tree-status"].map($),
+      },
+      { id: "daily-notes", label: "Daily", icon: "📅", els: [$("daily-notes-section")] },
+      { id: "tags", label: "Tags", icon: "🏷", els: [$("tags-section")] },
+      { id: "collections", label: "Collections", icon: "🗂", els: [$("collections-section")] },
+      { id: "trash", label: "Trash", icon: "🗑", els: [$("trash-section")] },
+    ],
+  }),
+  readpane: createDock({
+    root: $("readpane"),
+    label: "Note panel views",
+    views: [
+      { id: "contents", label: "Contents", icon: "☰", els: [$("rp-toc")] },
+      { id: "links", label: "Links", icon: "🔗", els: [$("rp-out"), $("rp-back")] },
+      { id: "tags", label: "Tags", icon: "🏷", els: [$("rp-tags")] },
+      { id: "info", label: "Info", icon: "ⓘ", els: [$("rp-source"), $("rp-frontmatter")] },
+    ],
+  }),
+};
 // Settings (#167) fires this after the user changes the layout.
 window.addEventListener("nr:topbar-layout", () => applyTopbarLayout(getTopbarLayout()));
 

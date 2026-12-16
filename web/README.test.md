@@ -135,6 +135,8 @@ curl -X PUT 'http://localhost:8080/n/demo/note?path=beta.md' \
 | Browser E2E (encryption, conversion) | `e2e/encryption-conversion.spec.js` | E10 and E11 (#184) against the built binary (port 18740, own temp data dir, serial): a notebook seeded with 1500 notes so the conversion runs for seconds. E10: a save during the run is refused (423 with Retry-After, nothing on disk), works after. E11: server killed mid-run, restarted locked with an unfinished run; Resume… refuses a wrong password, the right one finishes with every note and attachment present once and no name or content readable on disk. No fixed sleeps; fails with a message if the conversion finishes before the test can act |
 | Browser E2E (keyboard focus) | `e2e/keyboard-focus.spec.js` | `Tab` note ↔ sidebar switch and sidebar arrow-key navigation against the built binary (port 18720); unit coverage in `__tests__/unit/sidebar-nav.test.js`, app wiring in `app-ui.test.js` |
 | Browser E2E (scratchpad) | `e2e/scratchpad.spec.js` | scratchpad new-note flow against the built binary (port 18730): nothing written until Save, Save-as dialog, leave prompt, crash-pad restore; unit coverage in `__tests__/unit/scratchpad.test.js`, app wiring in `app-ui.test.js` |
+| Unit (sheet dock) | `__tests__/unit/sheet-dock.test.js` | `createDock` (ADR 0011): default view, tablist semantics, selection and `onSelect`, tab availability from hidden / Settings-off sections, fallback when the active view goes away, bar hidden below two views, arrow/Home/End keys, `destroy` |
+| Browser E2E (phone dock) | `e2e/mobile-dock.spec.js` | phone sheets against the built binary (port 18670, own temp data dir; 390 px): the tree owns the sidebar sheet with the sections on the dock, Tags as a full view and back to Notes, arrow-key tab navigation, no dock on desktop (1280 px), note panel views Contents/Links/Tags/Info; setting `DOCK_SHOTS` is for saving screenshots |
 | Vim editor integration | `__tests__/integration/vim-editor.test.js` | ResizeObserver‑based canvas resize, syncSize, watchSize, close, and DPR-aware backing store |
 
 ```bash
@@ -145,6 +147,7 @@ npx playwright test --config playwright.config.js e2e/ui-notes.spec.js
 npx playwright test --config playwright.config.js e2e/encryption.spec.js
 npx playwright test --config playwright.config.js e2e/keyboard-focus.spec.js
 npx playwright test --config playwright.config.js e2e/scratchpad.spec.js
+npx playwright test --config playwright.config.js e2e/mobile-dock.spec.js
 ```
 
 Go side: `go test ./internal/vault ./internal/state ./internal/httpapi -run 'Mkdir|RenameDir|IsDir|RenameIdentityPrefix|Folder'`.

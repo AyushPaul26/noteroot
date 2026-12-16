@@ -10,7 +10,7 @@
 // backups, uploads, every other mutation) is never cached: either it
 // would be too large to keep around, or it must never be served stale.
 
-const STATIC_CACHE = "noteroot-static-v2";
+const STATIC_CACHE = "noteroot-static-v3";
 const OFFLINE_CACHE = "noteroot-offline-v1";
 // app.js is loaded as `<script type="module">`: the browser must fetch
 // its entire static `import` graph before any of it can run, so every
@@ -61,6 +61,7 @@ const STATIC_ASSETS = [
   "/lib/scratchpad.js",
   "/lib/services.js",
   "/lib/sidebar-nav.js",
+  "/lib/sheet-dock.js",
   "/lib/sidebar-visibility.js",
   "/lib/stats.js",
   "/lib/storage-capabilities.js",

@@ -1232,7 +1232,7 @@ body.offline .online-dot { background: var(--danger); }
   /* No room for a side column on a phone: the note panel overlays the
      note instead of pushing it over. */
   #content.pane-on, #content.pane-on.pane-left { padding-left: 0; padding-right: 0; }
-  #readpane { width: min(86vw, 320px); box-shadow: var(--shadow); z-index: 55; }
+  #readpane { box-shadow: var(--shadow); z-index: 55; }
   #content.pane-on.pane-left #readpane { right: auto; left: 0; }
   .sb-extra { display: none; }
   .statusbar { gap: 10px; padding: 3px 8px; }
@@ -1249,6 +1249,61 @@ body.offline .online-dot { background: var(--danger); }
   .info-list { grid-template-columns: minmax(0, 1fr); gap: 2px; }
   .info-list dd { margin-bottom: 8px; }
   #editor { padding: 8px; }
+}
+
+/* --- phone sheets: one view at a time on a bottom tab bar (ADR 0011) ----
+   The notebook tree and the note panel's contents are the main view and use
+   the whole sheet. The other sections (pins stay with the tree) are views on
+   the dock; sheet-dock.js marks the inactive ones `dock-off`. */
+.dock { display: none; }
+@media (max-width: 720px) {
+  .dock-off { display: none !important; }
+  .dock {
+    display: flex; flex: none; position: sticky; bottom: 0; z-index: 2; margin-top: auto;
+    border-top: 1px solid var(--line); background: var(--surface);
+    padding-bottom: env(safe-area-inset-bottom, 0);
+  }
+  .dock-tab {
+    position: relative; flex: 1 1 0; min-width: 0; min-height: 56px; padding: 6px 2px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+    border: 0; background: transparent; color: var(--muted); cursor: pointer;
+    font: 600 11px/1.1 var(--font); -webkit-tap-highlight-color: transparent;
+  }
+  .dock-tab:active { background: var(--hover); }
+  .dock-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -4px; }
+  .dock-icon { font-size: 20px; line-height: 1; }
+  .dock-label { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dock-tab[aria-selected="true"] { color: var(--accent); }
+  .dock-tab[aria-selected="true"]::before {
+    content: ""; position: absolute; top: 0; left: 22%; right: 22%; height: 3px;
+    border-radius: 0 0 3px 3px; background: var(--accent);
+  }
+
+  /* sidebar: the tree takes everything the search and tools leave */
+  #sidebar { overflow: hidden; }
+  #sidebar #tree { flex: 1 1 auto; }
+  #sidebar #bookmarks-list { max-height: 112px; }
+  /* the active section is the view: it fills the sheet and scrolls alone */
+  #sidebar .sidebar-section {
+    flex: 1 1 auto; min-height: 0; overflow-y: auto; border-top: 0; overscroll-behavior: contain;
+  }
+  #sidebar .sidebar-section :is(.tags-list, .collections-list, .daily-notes-list, .trash-sidebar-list) {
+    max-height: none; overflow: visible;
+  }
+  /* the header names the view instead of folding it */
+  #sidebar .sidebar-section .caret { display: none; }
+  #daily-notes-toggle, #tags-toggle, #collections-toggle, #trash-toggle { pointer-events: none; }
+  #sidebar .sidebar-section :is(.tags-header, .collections-toggle, .daily-notes-header, .trash-toggle) {
+    font-size: 12px; padding-top: 10px; padding-bottom: 6px;
+  }
+  /* comfortable rows to tap */
+  #sidebar .sidebar-section :is(.tag-item, .collection-item, .trash-item, .daily-note-item) { min-height: 44px; }
+
+  /* note panel: same sheet as the sidebar, contents first */
+  #readpane { width: 100%; }
+  #readpane .rp-sec { flex: none; }
+  #readpane .rp-sec:not(.dock-off) { flex: 1 1 auto; }
+  #readpane .rp-toc a { padding-top: 11px; padding-bottom: 11px; }
 }
 
 /* --- folder icon picker ------------------------------------------------ */
