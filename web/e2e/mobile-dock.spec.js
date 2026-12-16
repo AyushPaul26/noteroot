@@ -165,3 +165,27 @@ test('phone note panel: contents first, links, tags and info on the dock', async
   await tab(page, '#readpane', 'contents').click();
   await expect(page.locator('#rp-toc')).toBeVisible();
 });
+
+test('resizing between phone and desktop switches the dock on and off and keeps the tree', async ({ page }) => {
+  await openApp(page, MOBILE);
+  await openDrawer(page);
+  await tab(page, '#sidebar', 'trash').click();
+  await expect(page.locator('#tree')).toBeHidden();
+  await page.setViewportSize(DESKTOP);
+  await expect(page.locator('#sidebar .dock')).toBeHidden();
+  await expect(page.locator('#tree')).toBeVisible();
+  await expect(page.locator('#trash-section')).toBeVisible();
+  await page.setViewportSize(MOBILE);
+  await expect(page.locator('#sidebar .dock')).toBeVisible();
+});
+
+test('phone: Enter on a section header does not fold the view or change the saved fold state', async ({ page }) => {
+  await openApp(page, MOBILE);
+  await openDrawer(page);
+  await tab(page, '#sidebar', 'tags').click();
+  const before = await page.evaluate(() => localStorage.getItem('nr.tagsCollapsed'));
+  await page.locator('#tags-toggle').focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#tags-list')).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem('nr.tagsCollapsed'))).toBe(before);
+});

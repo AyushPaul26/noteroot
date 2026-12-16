@@ -52,6 +52,8 @@ export function createDock({ root, views, label, onSelect }) {
     b.append(icon, text);
     b.addEventListener('click', () => select(v.id));
     b.addEventListener('keydown', (e) => onKey(e, v.id));
+    const ids = v.els.map((el) => el.id).filter(Boolean);
+    if (ids.length) b.setAttribute('aria-controls', ids.join(' '));
     tabs.set(v.id, b);
     bar.append(b);
   }

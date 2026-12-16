@@ -151,3 +151,20 @@ test('with nothing available the default view stays current and the bar is hidde
   expect(dock.active()).toBe('a');
   expect(r.querySelector('.dock').hidden).toBe(true);
 });
+
+test('each tab points at the ids of its view elements', () => {
+  const { root } = setup();
+  expect(tab(root, 'notes').getAttribute('aria-controls')).toBe('tree');
+  expect(tab(root, 'tags').getAttribute('aria-controls')).toBe('tags');
+});
+
+test('a view whose elements have no ids gets no aria-controls', () => {
+  document.body.innerHTML = '<aside id="r"><div></div><div></div></aside>';
+  const r = document.getElementById('r');
+  const [a, b] = r.querySelectorAll('div');
+  createDock({ root: r, label: 'x', views: [
+    { id: 'a', label: 'A', icon: 'a', els: [a], always: true },
+    { id: 'b', label: 'B', icon: 'b', els: [b], always: true },
+  ] });
+  expect(tab(r, 'a').hasAttribute('aria-controls')).toBe(false);
+});

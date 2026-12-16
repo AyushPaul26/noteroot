@@ -697,6 +697,7 @@ async function showTagNotes(name, paths) {
 }
 
 $("tags-toggle")?.addEventListener("click", () => {
+  if (isPhone()) return; // the header names the dock view on a phone (ADR 0011)
   setTagsCollapsed(!getTagsCollapsed());
   drawTagsCollapsed();
 });
@@ -957,6 +958,7 @@ async function removeCollection(c) {
 }
 
 $("collections-toggle")?.addEventListener("click", () => {
+  if (isPhone()) return; // the header names the dock view on a phone (ADR 0011)
   setCollectionsCollapsed(!getCollectionsCollapsed());
   drawCollectionsCollapsed();
 });
@@ -1242,6 +1244,7 @@ function drawDailyNotesCollapsed() {
 }
 
 $("daily-notes-toggle")?.addEventListener("click", () => {
+  if (isPhone()) return; // the header names the dock view on a phone (ADR 0011)
   setDailyNotesCollapsed(!getDailyNotesCollapsed());
   drawDailyNotesCollapsed();
 });
@@ -6175,6 +6178,7 @@ function drawTrashCollapsed() {
 }
 
 $("trash-toggle")?.addEventListener("click", () => {
+  if (isPhone()) return; // the header names the dock view on a phone (ADR 0011)
   setTrashCollapsed(!getTrashCollapsed());
   drawTrashCollapsed();
 });
@@ -7276,6 +7280,8 @@ const dockBySheet = {
   sidebar: createDock({
     root: $("sidebar"),
     label: "Sidebar views",
+    // a selection made in the tree would be invisible on another view
+    onSelect: (id) => { if (id !== "notes") clearMultiNotes(); },
     views: [
       {
         id: "notes", label: "Notes", icon: "🗒", always: true,
