@@ -113,6 +113,15 @@ Outbox record:
   createdAt }
 ```
 
+Implementation note (#150, `web/lib/offline-store.js`): in v1 the `notes`
+records carry `slug`, `dirty` and `updatedAt` in clear and `path`, `content`,
+`baseSha`, `tempId` and `serverId` in the sealed payload; the outbox keeps
+`type`, `slug`, `state`, `attempts`, `nextAttemptAt` and `createdAt` in clear
+and `path`, `newPath`, `tempId`, `baseSha`, `createOnly` and `lastError`
+sealed. `baseContent` is not created (see Conflict handling), and `meta`
+holds only `schemaVersion`; the wrapped key record and per-device counters
+arrive with #158.
+
 Content is not duplicated in the outbox: an `update` or `create` points at
 the `notes` record, which holds the latest text. No note content, paths or
 tokens go to logs; log lines carry `opId`, `type` and a run id only.
@@ -405,7 +414,7 @@ decision**.
 | Ticket | Section it implements |
 | --- | --- |
 | #149 | this ADR |
-| #150 | Data model: stores, schema versioning, quota, crash pad import |
+| #150 | Data model: stores, schema versioning, quota, crash pad import. Implemented in `web/lib/offline-store.js` (data layer only; no network, no UI, nothing calls it yet). v1 creates no `baseContent` field (provisional #175) and `meta` holds only `schemaVersion`; the sealing codec is the identity until #158 |
 | #151 | Decision 2 (chokepoint queues instead of `OfflineError`), coalescing |
 | #152 | Data model: identity (`tempId` to ULID), structural operations, folding and ordering rules |
 | #153 | Sync engine rules; Tab safety |

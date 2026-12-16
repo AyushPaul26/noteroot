@@ -1,0 +1,425 @@
+/**
+ * Local note store and outbox in IndexedDB (#150, ADR 0009).
+ *
+ * Holds what offline editing needs on this device: a per-note local copy
+ * (`notes`), the ordered operations still to be replayed (`outbox`), and the
+ * `tree`, `conflicts` and `meta` stores later tickets fill. It does no
+ * network work (replay is #153) and has no UI (#155).
+ *
+ * Records keep only what lookups need in clear (random id, slug, dirty
+ * flag, state, timestamps). Everything else (path, content, shas, names)
+ * sits in a `sealed` field produced by an injectable codec. The default
+ * codec is the identity; #158 supplies one that encrypts. Because sealing
+ * is async, it always runs before a transaction opens: an IndexedDB
+ * transaction commits as soon as the event loop turns on anything that is
+ * not an IDB request.
+ *
+ * A write is one transaction, so a quota error leaves nothing partial and
+ * surfaces as a typed {@link OfflineStoreQuotaError}. When IndexedDB is
+ * missing or cannot be opened (private mode, blocked, newer schema than
+ * this code) {@link tryOpenOfflineStore} returns null after one
+ * informational callback and the app keeps today's online-only behaviour.
+ *
+ * Logs carry operation ids, types and counts only, never note content,
+ * paths or tokens.
+ */
+
+import { listDrafts } from './prefs.js';
+
+export const DB_NAME = 'noteroot-offline';
+export const DB_VERSION = 1;
+
+export const OP_TYPES = ['create', 'update', 'rename', 'move', 'delete'];
+export const OP_STATES = ['pending', 'inflight', 'paused', 'conflict', 'failed'];
+
+/** Base class: callers can `instanceof` it to tell store problems apart. */
+export class OfflineStoreError extends Error {
+  constructor(message, kind, cause) {
+    super(message);
+    this.name = 'OfflineStoreError';
+    this.kind = kind;
+    if (cause) this.cause = cause;
+  }
+}
+
+/** The browser refused a write for lack of space; nothing was stored. */
+export class OfflineStoreQuotaError extends OfflineStoreError {
+  constructor(cause) {
+    super('Not enough browser storage for offline changes.', 'quota', cause);
+    this.name = 'OfflineStoreQuotaError';
+  }
+}
+
+/** IndexedDB is missing, blocked, or holds a newer schema than this code. */
+export class OfflineStoreUnavailableError extends OfflineStoreError {
+  constructor(reason, cause) {
+    super('Offline storage is not available in this browser.', reason, cause);
+    this.name = 'OfflineStoreUnavailableError';
+  }
+}
+
+/** Default codec: stores payloads as they are (replaced by #158). */
+export const identityCodec = {
+  seal: async (value) => value,
+  open: async (value) => value,
+};
+
+/**
+ * One function per schema version, run in order from the stored version up
+ * (records of earlier versions are never touched unless a step does it).
+ */
+export const MIGRATIONS = {
+  1(db) {
+    const notes = db.createObjectStore('notes', { keyPath: 'id' });
+    notes.createIndex('slug', 'slug');
+    notes.createIndex('dirty', 'dirty');
+    db.createObjectStore('tree', { keyPath: 'slug' });
+    const outbox = db.createObjectStore('outbox', { keyPath: 'seq', autoIncrement: true });
+    outbox.createIndex('state', 'state');
+    outbox.createIndex('opId', 'opId', { unique: true }); // the Idempotency-Key must be unique
+    db.createObjectStore('conflicts', { keyPath: 'id' });
+    const meta = db.createObjectStore('meta', { keyPath: 'name' });
+    meta.put({ name: 'schemaVersion', value: 1 });
+  },
+};
+
+function defaultLog() {
+  return {
+    debug: (...a) => console.debug('[offline-store]', ...a),
+    warn: (...a) => console.warn('[offline-store]', ...a),
+  };
+}
+
+function randomId() {
+  const b = new Uint8Array(16);
+  globalThis.crypto.getRandomValues(b);
+  return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+}
+
+function isQuota(e) {
+  return e?.name === 'QuotaExceededError' || e?.code === 22;
+}
+
+function toStoreError(e) {
+  return isQuota(e) ? new OfflineStoreQuotaError(e) : e;
+}
+
+/** Wrap an IDBRequest in a promise. */
+function req(r) {
+  return new Promise((resolve, reject) => {
+    r.onsuccess = () => resolve(r.result);
+    r.onerror = () => reject(r.error);
+  });
+}
+
+function openDb(idb, name, schema) {
+  return new Promise((resolve, reject) => {
+    let r;
+    try {
+      r = idb.open(name, schema.version);
+    } catch (e) {
+      reject(new OfflineStoreUnavailableError('open_failed', e));
+      return;
+    }
+    r.onupgradeneeded = (ev) => {
+      const tx = r.transaction;
+      try {
+        for (let v = ev.oldVersion + 1; v <= schema.version; v++) schema.migrations[v](r.result, tx);
+      } catch (e) {
+        tx.abort();
+        reject(new OfflineStoreUnavailableError('upgrade_failed', e));
+      }
+    };
+    r.onsuccess = () => resolve(r.result);
+    r.onblocked = () => reject(new OfflineStoreUnavailableError('blocked'));
+    r.onerror = () => {
+      const e = r.error;
+      reject(new OfflineStoreUnavailableError(e?.name === 'VersionError' ? 'newer_schema' : 'open_failed', e));
+    };
+  });
+}
+
+/**
+ * Open (creating or upgrading) the store. Rejects with
+ * {@link OfflineStoreUnavailableError} when IndexedDB cannot be used.
+ */
+export async function openOfflineStore({
+  indexedDB = globalThis.indexedDB,
+  name = DB_NAME,
+  schema = { version: DB_VERSION, migrations: MIGRATIONS },
+  codec = identityCodec,
+  now = () => Date.now(),
+  newId = randomId,
+  storage,
+  log = defaultLog(),
+} = {}) {
+  if (!indexedDB) throw new OfflineStoreUnavailableError('no_indexeddb');
+  const db = await openDb(indexedDB, name, schema);
+  db.onversionchange = () => db.close(); // let a newer tab upgrade
+  const store = makeStore({ db, codec, now, newId, log });
+  const pads = storage === undefined ? defaultStorage() : storage;
+  try {
+    if (pads) await store.importCrashPad(pads);
+  } catch (e) {
+    store.close();
+    throw e;
+  }
+  return store;
+}
+
+function defaultStorage() {
+  try {
+    return globalThis.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Like {@link openOfflineStore} but never rejects: returns null when the
+ * store is unavailable, after calling `onUnavailable(reason)` once.
+ */
+export async function tryOpenOfflineStore(opts = {}) {
+  try {
+    return await openOfflineStore(opts);
+  } catch (e) {
+    if (!(e instanceof OfflineStoreUnavailableError)) throw e;
+    (opts.log || defaultLog()).warn('offline storage unavailable', { reason: e.kind });
+    opts.onUnavailable?.(e.kind);
+    return null;
+  }
+}
+
+function makeStore({ db, codec, now, newId, log }) {
+  // A write reads (decoding the sealed payload, which cannot happen inside a
+  // transaction) and then writes. Running writers one after another keeps two
+  // calls from both seeing "no such note" or from losing each other's patch.
+  let queue = Promise.resolve();
+  function serial(fn) {
+    const result = queue.then(fn);
+    queue = result.catch(() => {});
+    return result;
+  }
+
+  /** Run `fn(stores)` in one transaction; resolves when it commits. */
+  function run(names, mode, fn) {
+    return new Promise((resolve, reject) => {
+      let tx;
+      let value;
+      try {
+        tx = db.transaction(names, mode);
+      } catch (e) {
+        reject(new OfflineStoreUnavailableError('closed', e));
+        return;
+      }
+      tx.oncomplete = () => resolve(value);
+      tx.onabort = () => reject(toStoreError(tx.error || new Error('transaction aborted')));
+      tx.onerror = () => {};
+      const stores = Object.fromEntries(names.map((n) => [n, tx.objectStore(n)]));
+      Promise.resolve()
+        .then(() => fn(stores))
+        .then((v) => { value = v; })
+        .catch((e) => {
+          try { tx.abort(); } catch { /* already finished */ }
+          reject(toStoreError(e));
+        });
+    });
+  }
+
+  async function decodeNote(rec) {
+    const p = await codec.open(rec.sealed);
+    return { id: rec.id, slug: rec.slug, dirty: !!rec.dirty, updatedAt: rec.updatedAt, ...p };
+  }
+
+  async function decodeOp(rec) {
+    const p = await codec.open(rec.sealed);
+    return {
+      seq: rec.seq, opId: rec.opId, type: rec.type, slug: rec.slug, state: rec.state,
+      attempts: rec.attempts, nextAttemptAt: rec.nextAttemptAt, createdAt: rec.createdAt, ...p,
+    };
+  }
+
+  const NOTE_PAYLOAD = ['path', 'content', 'baseSha', 'tempId', 'serverId'];
+  const OP_PAYLOAD = ['path', 'newPath', 'tempId', 'baseSha', 'createOnly', 'lastError'];
+
+  function pick(obj, keys) {
+    const out = {};
+    for (const k of keys) if (obj[k] !== undefined) out[k] = obj[k];
+    return out;
+  }
+
+  async function sealNote(n) {
+    return {
+      id: n.id, slug: n.slug, dirty: n.dirty ? 1 : 0, updatedAt: n.updatedAt,
+      sealed: await codec.seal(pick(n, NOTE_PAYLOAD)),
+    };
+  }
+
+  async function sealOp(o) {
+    const rec = {
+      opId: o.opId, type: o.type, slug: o.slug, state: o.state,
+      attempts: o.attempts, nextAttemptAt: o.nextAttemptAt, createdAt: o.createdAt,
+      sealed: await codec.seal(pick(o, OP_PAYLOAD)),
+    };
+    if (o.seq !== undefined) rec.seq = o.seq;
+    return rec;
+  }
+
+  /** All notes of a notebook, decoded (the path lookup is in memory, ADR 0009). */
+  async function listNotes(slug) {
+    const raw = await run(['notes'], 'readonly', ({ notes }) => req(notes.index('slug').getAll(slug)));
+    return Promise.all(raw.map(decodeNote));
+  }
+
+  async function findNote(slug, path) {
+    return (await listNotes(slug)).find((n) => n.path === path) || null;
+  }
+
+  /** Build the stored record for an upsert, reusing the id of an existing copy. */
+  async function noteRecord(slug, path, fields) {
+    const prev = await findNote(slug, path);
+    const merged = {
+      ...(prev || {}), ...fields, path, slug,
+      id: prev?.id || newId(), updatedAt: now(),
+      dirty: fields.dirty ?? prev?.dirty ?? false,
+    };
+    return { merged, rec: await sealNote(merged) };
+  }
+
+  function putNote(slug, path, fields) {
+    return serial(() => putNoteLocked(slug, path, fields));
+  }
+
+  async function putNoteLocked(slug, path, fields) {
+    const { merged, rec } = await noteRecord(slug, path, fields);
+    await run(['notes'], 'readwrite', ({ notes }) => req(notes.put(rec)));
+    return merged;
+  }
+
+  function removeNote(slug, path) {
+    return serial(() => removeNoteLocked(slug, path));
+  }
+
+  async function removeNoteLocked(slug, path) {
+    const prev = await findNote(slug, path);
+    if (!prev) return false;
+    await run(['notes'], 'readwrite', ({ notes }) => req(notes.delete(prev.id)));
+    return true;
+  }
+
+  /**
+   * Append an operation to the outbox, optionally with the note copy it
+   * refers to, in one transaction. Returns `{seq, opId}`.
+   */
+  function enqueue(op, { note } = {}) {
+    return serial(() => enqueueLocked(op, { note }));
+  }
+
+  async function enqueueLocked(op, { note } = {}) {
+    if (!OP_TYPES.includes(op?.type)) throw new TypeError(`unknown outbox operation type: ${op?.type}`);
+    if (!op.slug) throw new TypeError('an outbox operation needs a notebook slug');
+    const rec = await sealOp({
+      ...op, opId: op.opId || newId(), state: 'pending', attempts: 0, nextAttemptAt: 0, createdAt: now(),
+    });
+    let noteRec = null;
+    if (note) noteRec = (await noteRecord(op.slug, note.path ?? op.path, note.fields ?? note)).rec;
+    const seq = await run(['outbox', 'notes'], 'readwrite', async ({ outbox, notes }) => {
+      if (noteRec) await req(notes.put(noteRec));
+      return req(outbox.add(rec));
+    });
+    log.debug('operation queued', { opId: rec.opId, type: rec.type, seq });
+    return { seq, opId: rec.opId };
+  }
+
+  /** Pending operations in enqueue order. */
+  async function listOutbox() {
+    const raw = await run(['outbox'], 'readonly', ({ outbox }) => req(outbox.getAll()));
+    return Promise.all(raw.map(decodeOp));
+  }
+
+  /** Change fields of a queued operation (state, attempts, lastError, ...). */
+  function updateOp(seq, patch) {
+    return serial(() => updateOpLocked(seq, patch));
+  }
+
+  async function updateOpLocked(seq, patch) {
+    const cur = await run(['outbox'], 'readonly', ({ outbox }) => req(outbox.get(seq)));
+    if (!cur) return null;
+    const next = { ...(await decodeOp(cur)), ...patch, seq };
+    const rec = await sealOp(next);
+    await run(['outbox'], 'readwrite', ({ outbox }) => req(outbox.put(rec)));
+    return next;
+  }
+
+  /**
+   * An operation finished: drop it and, in the same transaction, store the
+   * note copy that records its result (e.g. the new `baseSha`).
+   */
+  function completeOp(seq, { note } = {}) {
+    return serial(() => completeOpLocked(seq, { note }));
+  }
+
+  async function completeOpLocked(seq, { note } = {}) {
+    let noteRec = null;
+    let slug;
+    if (note) {
+      const cur = await run(['outbox'], 'readonly', ({ outbox }) => req(outbox.get(seq)));
+      slug = cur?.slug;
+      if (slug) noteRec = (await noteRecord(slug, note.path, note.fields ?? note)).rec;
+    }
+    await run(['outbox', 'notes'], 'readwrite', async ({ outbox, notes }) => {
+      if (noteRec) await req(notes.put(noteRec));
+      await req(outbox.delete(seq));
+    });
+    log.debug('operation completed', { seq });
+  }
+
+  /**
+   * Move crash-pad drafts (localStorage `nr.pad.<slug>.<path>`) into the
+   * store as dirty local copies. A key is removed only after the copy is
+   * read back equal. A draft whose note already has a dirty local copy, and
+   * an unreadable draft, are left where they are.
+   */
+  async function importCrashPad(pads) {
+    const out = { imported: 0, skipped: 0 };
+    for (const d of listDrafts(pads)) {
+      let pad;
+      try {
+        pad = JSON.parse(pads.getItem(d.key));
+      } catch {
+        pad = null;
+      }
+      if (!pad || typeof pad.content !== 'string' || !d.path) {
+        out.skipped++;
+        continue;
+      }
+      const prev = await findNote(d.slug, d.path);
+      if (prev?.dirty) {
+        out.skipped++;
+        continue;
+      }
+      await putNote(d.slug, d.path, { content: pad.content, baseSha: pad.baseSha ?? prev?.baseSha, dirty: true });
+      const back = await findNote(d.slug, d.path);
+      if (back?.dirty && back.content === pad.content) {
+        pads.removeItem(d.key);
+        out.imported++;
+      } else {
+        out.skipped++;
+      }
+    }
+    if (out.imported || out.skipped) log.debug('crash pad import', out);
+    return out;
+  }
+
+  async function schemaVersion() {
+    const rec = await run(['meta'], 'readonly', ({ meta }) => req(meta.get('schemaVersion')));
+    return rec?.value;
+  }
+
+  return {
+    getNote: findNote, listNotes, putNote, removeNote,
+    enqueue, listOutbox, updateOp, completeOp,
+    importCrashPad, schemaVersion,
+    close: () => db.close(),
+  };
+}

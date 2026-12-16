@@ -1,0 +1,407 @@
+/**
+ * IndexedDB local note store and outbox (#150).
+ */
+import { jest } from '@jest/globals';
+import { IDBFactory, IDBObjectStore, IDBDatabase } from 'fake-indexeddb';
+import {
+  openOfflineStore, tryOpenOfflineStore, MIGRATIONS, DB_NAME,
+  OfflineStoreError, OfflineStoreQuotaError, OfflineStoreUnavailableError, identityCodec,
+} from '../../lib/offline-store.js';
+
+const quiet = { debug() {}, warn() {} };
+
+function memStorage(init = {}) {
+  const m = new Map(Object.entries(init));
+  return {
+    get length() { return m.size; },
+    key: (i) => [...m.keys()][i] ?? null,
+    getItem: (k) => (m.has(k) ? m.get(k) : null),
+    setItem: (k, v) => m.set(k, String(v)),
+    removeItem: (k) => m.delete(k),
+    has: (k) => m.has(k),
+  };
+}
+
+let idb;
+let counter;
+const open = (extra = {}) => openOfflineStore({
+  indexedDB: idb, log: quiet, storage: memStorage(), newId: () => `id${++counter}`, ...extra,
+});
+
+beforeEach(() => {
+  idb = new IDBFactory();
+  counter = 0;
+});
+
+describe('schema', () => {
+  test('an empty database gets the current schema and readable stores', async () => {
+    const s = await open();
+    expect(await s.schemaVersion()).toBe(1);
+    expect(await s.listOutbox()).toEqual([]);
+    expect(await s.listNotes('work')).toEqual([]);
+    s.close();
+  });
+
+  test('an older database upgrades in place and keeps its records', async () => {
+    const v2 = { ...MIGRATIONS, 2(db, tx) { tx.objectStore('notes').createIndex('extra', 'updatedAt'); } };
+    const a = await open();
+    await a.putNote('work', 'a.md', { content: 'one', dirty: true });
+    a.close();
+    const b = await open({ schema: { version: 2, migrations: v2 } });
+    expect((await b.getNote('work', 'a.md')).content).toBe('one');
+    b.close();
+  });
+
+  test('a failing upgrade step reports the store as unavailable', async () => {
+    const bad = { 1() { throw new Error('boom'); } };
+    await expect(open({ schema: { version: 1, migrations: bad } })).rejects.toBeInstanceOf(OfflineStoreUnavailableError);
+  });
+
+  test('an older code version against a newer schema is unavailable', async () => {
+    const v2 = { ...MIGRATIONS, 2() {} };
+    (await open({ schema: { version: 2, migrations: v2 } })).close();
+    await expect(open()).rejects.toMatchObject({ kind: 'newer_schema' });
+  });
+
+  test('missing IndexedDB is unavailable', async () => {
+    await expect(openOfflineStore({ indexedDB: null })).rejects.toMatchObject({ kind: 'no_indexeddb' });
+  });
+
+  test('an open() that throws is unavailable', async () => {
+    const throwing = { open() { throw new Error('denied'); } };
+    await expect(open({ indexedDB: throwing })).rejects.toMatchObject({ kind: 'open_failed' });
+  });
+
+  test('a blocked open is unavailable', async () => {
+    const blocked = { open() { const r = {}; setTimeout(() => r.onblocked()); return r; } };
+    await expect(open({ indexedDB: blocked })).rejects.toMatchObject({ kind: 'blocked' });
+  });
+
+  test('tryOpenOfflineStore degrades to null and informs once per call', async () => {
+    const onUnavailable = jest.fn();
+    const warn = jest.fn();
+    expect(await tryOpenOfflineStore({ indexedDB: null, onUnavailable, log: { warn } })).toBeNull();
+    expect(onUnavailable).toHaveBeenCalledWith('no_indexeddb');
+    expect(warn).toHaveBeenCalled();
+    expect(await tryOpenOfflineStore({ indexedDB: null })).toBeNull();
+  });
+
+  test('tryOpenOfflineStore opens normally and rethrows other errors', async () => {
+    const s = await tryOpenOfflineStore({ indexedDB: idb, storage: memStorage(), log: quiet });
+    expect(await s.schemaVersion()).toBe(1);
+    s.close();
+    const failing = { seal: async () => { throw new Error('seal'); }, open: async (v) => v };
+    const storage = memStorage({ 'nr.pad.work.a.md': JSON.stringify({ content: 'x' }) });
+    await expect(tryOpenOfflineStore({ indexedDB: idb, storage, codec: failing, log: quiet })).rejects.toThrow('seal');
+  });
+});
+
+describe('notes', () => {
+  test('put, get, list, replace and remove', async () => {
+    const s = await open();
+    const n = await s.putNote('work', 'a.md', { content: 'x', baseSha: 's1' });
+    expect(n).toMatchObject({ slug: 'work', path: 'a.md', content: 'x', baseSha: 's1', dirty: false });
+    await s.putNote('work', 'a.md', { content: 'y', dirty: true });
+    const got = await s.getNote('work', 'a.md');
+    expect(got).toMatchObject({ content: 'y', baseSha: 's1', dirty: true, id: n.id });
+    await s.putNote('other', 'a.md', { content: 'z' });
+    expect(await s.listNotes('work')).toHaveLength(1);
+    expect(await s.getNote('work', 'nope.md')).toBeNull();
+    expect(await s.removeNote('work', 'a.md')).toBe(true);
+    expect(await s.removeNote('work', 'a.md')).toBe(false);
+    s.close();
+  });
+
+  test('records keep paths and content inside the sealed field only', async () => {
+    const s = await open();
+    await s.putNote('work', 'secret/path.md', { content: 'TOP SECRET' });
+    s.close();
+    const raw = await new Promise((resolve) => {
+      const r = idb.open(DB_NAME);
+      r.onsuccess = () => {
+        const g = r.result.transaction('notes').objectStore('notes').getAll();
+        g.onsuccess = () => resolve(g.result);
+      };
+    });
+    const clear = { ...raw[0] };
+    delete clear.sealed;
+    expect(JSON.stringify(clear)).not.toMatch(/TOP SECRET|path\.md/);
+  });
+
+  test('a codec seals and opens every payload', async () => {
+    const codec = {
+      seal: jest.fn(async (v) => ({ box: JSON.stringify(v) })),
+      open: jest.fn(async (v) => JSON.parse(v.box)),
+    };
+    const s = await open({ codec });
+    await s.putNote('work', 'a.md', { content: 'x' });
+    expect((await s.getNote('work', 'a.md')).content).toBe('x');
+    expect(codec.seal).toHaveBeenCalled();
+    expect(await identityCodec.seal(1)).toBe(1);
+    expect(await identityCodec.open(2)).toBe(2);
+  });
+});
+
+describe('outbox', () => {
+  test('operations come back in enqueue order with unique ids', async () => {
+    const s = await open();
+    for (const p of ['a', 'b', 'c']) await s.enqueue({ type: 'update', slug: 'work', path: `${p}.md`, baseSha: 's' });
+    const ops = await s.listOutbox();
+    expect(ops.map((o) => o.path)).toEqual(['a.md', 'b.md', 'c.md']);
+    expect(new Set(ops.map((o) => o.opId)).size).toBe(3);
+    expect(ops[0]).toMatchObject({ state: 'pending', attempts: 0, type: 'update', baseSha: 's' });
+  });
+
+  test('an operation may carry its note copy in the same transaction', async () => {
+    const s = await open();
+    await s.enqueue({ type: 'update', slug: 'work', path: 'a.md' }, { note: { fields: { content: 'v', dirty: true } } });
+    expect((await s.getNote('work', 'a.md')).content).toBe('v');
+    await s.enqueue({ type: 'create', slug: 'work', path: 'b.md' }, { note: { path: 'b.md', content: 'w', dirty: true } });
+    expect((await s.getNote('work', 'b.md')).content).toBe('w');
+  });
+
+  test('bad operations are rejected', async () => {
+    const s = await open();
+    await expect(s.enqueue({ type: 'zap', slug: 'w', path: 'a' })).rejects.toBeInstanceOf(TypeError);
+    await expect(s.enqueue({ type: 'update', path: 'a' })).rejects.toBeInstanceOf(TypeError);
+    await expect(s.enqueue(null)).rejects.toBeInstanceOf(TypeError);
+  });
+
+  test('updateOp changes state and fields, a missing op is null', async () => {
+    const s = await open();
+    const { seq } = await s.enqueue({ type: 'update', slug: 'work', path: 'a.md' });
+    const next = await s.updateOp(seq, { state: 'failed', attempts: 2, lastError: { kind: 'http', status: 400 } });
+    expect(next).toMatchObject({ state: 'failed', attempts: 2 });
+    expect((await s.listOutbox())[0]).toMatchObject({ state: 'failed', lastError: { status: 400 }, seq });
+    expect(await s.updateOp(999, { state: 'paused' })).toBeNull();
+  });
+
+  test('completeOp drops the op and stores the note result together', async () => {
+    const s = await open();
+    const { seq } = await s.enqueue({ type: 'update', slug: 'work', path: 'a.md' }, { note: { content: 'v', dirty: true } });
+    await s.completeOp(seq, { note: { path: 'a.md', fields: { baseSha: 'new', dirty: false } } });
+    expect(await s.listOutbox()).toEqual([]);
+    expect(await s.getNote('work', 'a.md')).toMatchObject({ baseSha: 'new', dirty: false, content: 'v' });
+    const b = await s.enqueue({ type: 'delete', slug: 'work', path: 'b.md' });
+    await s.completeOp(b.seq);
+    await s.completeOp(12345, { note: { path: 'x.md', content: 'ignored' } });
+    expect(await s.listOutbox()).toEqual([]);
+  });
+});
+
+describe('failures', () => {
+  test('a quota error is typed and leaves nothing partial', async () => {
+    const s = await open();
+    await s.putNote('work', 'a.md', { content: 'old' });
+    const proto = IDBObjectStore.prototype;
+    const realAdd = proto.add;
+    proto.add = function add() {
+      throw Object.assign(new Error('full'), { name: 'QuotaExceededError' });
+    };
+    try {
+      await expect(s.enqueue({ type: 'update', slug: 'work', path: 'a.md' }, { note: { content: 'new', dirty: true } }))
+        .rejects.toBeInstanceOf(OfflineStoreQuotaError);
+    } finally {
+      proto.add = realAdd;
+    }
+    expect(await s.listOutbox()).toEqual([]);
+    expect((await s.getNote('work', 'a.md')).content).toBe('old');
+  });
+
+  test('other errors pass through; a closed database is unavailable', async () => {
+    const s = await open({ codec: { seal: async () => { throw new Error('seal'); }, open: async (v) => v } });
+    await expect(s.putNote('work', 'a.md', { content: 'x' })).rejects.toThrow('seal');
+    const t = await open();
+    t.close();
+    await expect(t.listOutbox()).rejects.toBeInstanceOf(OfflineStoreUnavailableError);
+    expect(new OfflineStoreQuotaError() instanceof OfflineStoreError).toBe(true);
+  });
+
+  test('a transaction that aborts without an error still rejects', async () => {
+    const s = await open();
+    const spy = jest.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function put() {
+      this.transaction.abort();
+      return {};
+    });
+    try {
+      await expect(s.putNote('work', 'a.md', { content: 'x' })).rejects.toBeDefined();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
+describe('crash pad import', () => {
+  const pad = (o) => JSON.stringify({ tab: 't', baseSha: 'sha', savedAt: 1, ...o });
+
+  test('pads become dirty copies and their keys go only after the copy reads back', async () => {
+    const storage = memStorage({
+      'nr.pad.work.a.md': pad({ content: 'draft' }),
+      'nr.pad.work.dir/b.md': pad({ content: 'two', baseSha: undefined }),
+      'unrelated': 'x',
+    });
+    const s = await open({ storage });
+    expect(await s.getNote('work', 'a.md')).toMatchObject({ content: 'draft', baseSha: 'sha', dirty: true });
+    expect((await s.getNote('work', 'dir/b.md')).content).toBe('two');
+    expect(storage.has('nr.pad.work.a.md')).toBe(false);
+    expect(storage.has('unrelated')).toBe(true);
+  });
+
+  test('corrupt pads, pads without a path and notes already dirty are left in place', async () => {
+    const storage = memStorage({
+      'nr.pad.work.bad.md': '{',
+      'nr.pad.work.nocontent.md': pad({ content: 5 }),
+      'nr.pad.work': pad({ content: 'no path' }),
+      'nr.pad.work.keep.md': pad({ content: 'pad' }),
+    });
+    const first = await open({ storage: memStorage() });
+    await first.putNote('work', 'keep.md', { content: 'local', dirty: true });
+    first.close();
+    const s = await open({ storage });
+    expect(storage.has('nr.pad.work.bad.md')).toBe(true);
+    expect(storage.has('nr.pad.work.nocontent.md')).toBe(true);
+    expect(storage.has('nr.pad.work')).toBe(true);
+    expect(storage.has('nr.pad.work.keep.md')).toBe(true);
+    expect((await s.getNote('work', 'keep.md')).content).toBe('local');
+  });
+
+  test('a pad is kept when the copy does not read back equal', async () => {
+    const storage = memStorage({ 'nr.pad.work.a.md': pad({ content: 'draft' }) });
+    const codec = { seal: async (v) => ({ ...v, content: 'altered' }), open: async (v) => v };
+    const s = await open({ storage, codec });
+    expect(storage.has('nr.pad.work.a.md')).toBe(true);
+    expect(await s.importCrashPad(storage)).toEqual({ imported: 0, skipped: 1 });
+  });
+
+  test('a pad imported twice is not duplicated and storage-less opens skip the import', async () => {
+    const s = await open({ storage: null });
+    const storage = memStorage({ 'nr.pad.work.a.md': pad({ content: 'draft' }) });
+    expect(await s.importCrashPad(storage)).toEqual({ imported: 1, skipped: 0 });
+    expect(await s.importCrashPad(storage)).toEqual({ imported: 0, skipped: 0 });
+    expect(await s.listNotes('work')).toHaveLength(1);
+  });
+
+  test('the default storage is localStorage', async () => {
+    localStorage.setItem('nr.pad.work.ls.md', pad({ content: 'from ls' }));
+    const s = await openOfflineStore({ indexedDB: idb, log: quiet, newId: () => `i${++counter}` });
+    expect((await s.getNote('work', 'ls.md')).content).toBe('from ls');
+    expect(localStorage.getItem('nr.pad.work.ls.md')).toBeNull();
+  });
+});
+
+describe('persistence', () => {
+  test('pending operations and dirty copies survive a reopen', async () => {
+    const a = await open();
+    await a.enqueue({ type: 'update', slug: 'work', path: 'a.md' }, { note: { content: 'v', dirty: true } });
+    a.close();
+    const b = await open();
+    expect(await b.listOutbox()).toHaveLength(1);
+    expect((await b.getNote('work', 'a.md')).dirty).toBe(true);
+  });
+
+  test('default id and clock work without injection', async () => {
+    const s = await openOfflineStore({ indexedDB: idb, storage: null, log: undefined });
+    const n = await s.putNote('work', 'a.md', { content: 'x' });
+    expect(n.id).toMatch(/^[0-9a-f]{32}$/);
+    expect(n.updatedAt).toBeGreaterThan(0);
+  });
+});
+
+describe('defaults', () => {
+  test('the default log writes debug lines to the console', async () => {
+    const dbg = jest.spyOn(console, 'debug').mockImplementation(() => {});
+    const s = await openOfflineStore({ indexedDB: idb, storage: null });
+    await s.enqueue({ type: 'delete', slug: 'work', path: 'a.md' });
+    expect(dbg).toHaveBeenCalledWith('[offline-store]', 'operation queued', expect.not.objectContaining({ path: expect.anything() }));
+    dbg.mockRestore();
+  });
+
+  test('a localStorage that throws on access means no crash-pad import', async () => {
+    const desc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, get() { throw new Error('denied'); } });
+    try {
+      const s = await openOfflineStore({ indexedDB: idb, log: quiet });
+      expect(await s.listNotes('work')).toEqual([]);
+    } finally {
+      if (desc) Object.defineProperty(globalThis, 'localStorage', desc);
+      else delete globalThis.localStorage;
+    }
+  });
+
+  test('the version change of another tab closes this connection', async () => {
+    const s = await openOfflineStore({ indexedDB: idb, storage: null, log: quiet });
+    const v2 = { ...MIGRATIONS, 2() {} };
+    const t = await openOfflineStore({ indexedDB: idb, storage: null, log: quiet, schema: { version: 2, migrations: v2 } });
+    await expect(s.listOutbox()).rejects.toBeInstanceOf(OfflineStoreUnavailableError);
+    t.close();
+  });
+});
+
+describe('edge cases', () => {
+  test('a rejected request aborts the transaction and surfaces the error', async () => {
+    const s = await open();
+    const { seq } = await s.enqueue({ type: 'update', slug: 'work', path: 'a.md' });
+    await expect(s.enqueue({ type: 'update', slug: 'work', path: 'b.md', seq })).rejects.toBeDefined();
+    expect(await s.listOutbox()).toHaveLength(1);
+  });
+
+  test('completeOp stores a note given without a fields wrapper', async () => {
+    const s = await open();
+    const { seq } = await s.enqueue({ type: 'update', slug: 'work', path: 'a.md' });
+    await s.completeOp(seq, { note: { path: 'a.md', content: 'q', baseSha: 'n' } });
+    expect(await s.getNote('work', 'a.md')).toMatchObject({ content: 'q', baseSha: 'n' });
+  });
+
+  test('tryOpenOfflineStore without options reports missing IndexedDB', async () => {
+    expect(await tryOpenOfflineStore()).toBeNull();
+  });
+});
+
+describe('concurrency and uniqueness', () => {
+  test('concurrent writes to one note keep a single record', async () => {
+    const s = await open();
+    await Promise.all([
+      s.putNote('work', 'a.md', { content: 'one' }),
+      s.putNote('work', 'a.md', { content: 'two', dirty: true }),
+    ]);
+    const all = await s.listNotes('work');
+    expect(all).toHaveLength(1);
+    expect(all[0]).toMatchObject({ content: 'two', dirty: true });
+  });
+
+  test('concurrent patches of one operation are all applied', async () => {
+    const s = await open();
+    const { seq } = await s.enqueue({ type: 'update', slug: 'work', path: 'a.md' });
+    await Promise.all([s.updateOp(seq, { attempts: 5 }), s.updateOp(seq, { state: 'paused' })]);
+    expect((await s.listOutbox())[0]).toMatchObject({ attempts: 5, state: 'paused' });
+  });
+
+  test('an update cannot revive an operation that completed meanwhile', async () => {
+    const s = await open();
+    const { seq } = await s.enqueue({ type: 'update', slug: 'work', path: 'a.md' });
+    await Promise.all([s.completeOp(seq), s.updateOp(seq, { attempts: 1 })]);
+    expect(await s.listOutbox()).toEqual([]);
+  });
+
+  test('a serialized write that fails does not block the next one', async () => {
+    const s = await open();
+    await expect(s.enqueue({ type: 'bad', slug: 'work', path: 'a.md' })).rejects.toBeInstanceOf(TypeError);
+    await expect(s.enqueue({ type: 'delete', slug: 'work', path: 'a.md' })).resolves.toMatchObject({ seq: 1 });
+  });
+
+  test('a caller-supplied duplicate operation id is rejected', async () => {
+    const s = await open();
+    await s.enqueue({ type: 'delete', slug: 'work', path: 'a.md', opId: 'same' });
+    await expect(s.enqueue({ type: 'delete', slug: 'work', path: 'b.md', opId: 'same' })).rejects.toBeDefined();
+    expect(await s.listOutbox()).toHaveLength(1);
+  });
+
+  test('a failing crash-pad import closes the connection and rethrows', async () => {
+    const storage = memStorage({ 'nr.pad.work.a.md': JSON.stringify({ content: 'x' }) });
+    const failing = { seal: async () => { throw new Error('seal'); }, open: async (v) => v };
+    const close = jest.spyOn(IDBDatabase.prototype, 'close');
+    await expect(openOfflineStore({ indexedDB: idb, storage, codec: failing, log: quiet })).rejects.toThrow('seal');
+    expect(close).toHaveBeenCalled();
+    close.mockRestore();
+  });
+});

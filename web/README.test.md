@@ -127,7 +127,7 @@ curl -X PUT 'http://localhost:8080/n/demo/note?path=beta.md' \
 
 | Layer | Where | Covers |
 |---|---|---|
-| Unit | `__tests__/unit/{stats,tree,prefs,notes-api,trash}.test.js` | pure logic in `lib/` (100 % line/function coverage enforced by `jest.config.js`); trash includes coercion, wording and expiry helpers |
+| Unit | `__tests__/unit/{stats,tree,prefs,notes-api,trash,offline-store}.test.js` | pure logic in `lib/` (100 % line/function coverage enforced by `jest.config.js`); trash includes coercion, wording and expiry helpers; `offline-store` (#150) runs the IndexedDB store against `fake-indexeddb` (schema create/upgrade/unavailable, notes, outbox, quota and other failures, crash-pad import, reopen persistence), with a `structuredClone` shim in `__tests__/setup.js` |
 | jsdom integration | `__tests__/integration/{dialog,tree-view}.test.js` | dialogs, context menu, tree rendering and callbacks |
 | App integration | `__tests__/integration/app-ui.test.js` | the real `index.html` + `app.js` against an in-memory fake of the HTTP API: tree, collapse, decorations, CRUD through dialogs, trash restore, status bar, theme, placement, phone drawer, trash retention |
 | Browser E2E | `e2e/ui-notes.spec.js` | the built binary in Chromium: CRUD, status bar (plain and Vim), persistence across reload, theme vs OS preference, left/right/hidden placement, 375 px phone drawer, folder API safety and CSRF |

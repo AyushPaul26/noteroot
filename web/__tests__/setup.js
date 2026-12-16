@@ -10,6 +10,12 @@ if (typeof globalThis.TextDecoder === 'undefined') {
   globalThis.TextDecoder = TextDecoder;
 }
 
+// jsdom lacks structuredClone, which fake-indexeddb (offline store tests) uses.
+if (typeof globalThis.structuredClone === 'undefined') {
+  const v8 = await import('node:v8');
+  globalThis.structuredClone = (v) => v8.deserialize(v8.serialize(v));
+}
+
 // jsdom lacks WebCrypto.subtle; provide Node's crypto.subtle for
 // sha256Hex / presignUpload tests (stage 7).
 if (typeof globalThis.crypto === 'undefined' || !globalThis.crypto.subtle) {
