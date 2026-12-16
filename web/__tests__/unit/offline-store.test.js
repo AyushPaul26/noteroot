@@ -405,3 +405,63 @@ describe('concurrency and uniqueness', () => {
     close.mockRestore();
   });
 });
+
+// The tree snapshot and conflicts stores have no writers yet (#154, #156):
+// the tests put records straight into the database.
+function rawPut(storeName, rec) {
+  return new Promise((resolve, reject) => {
+    const o = idb.open(DB_NAME);
+    o.onsuccess = () => {
+      const db = o.result;
+      const tx = db.transaction(storeName, 'readwrite');
+      tx.objectStore(storeName).put(rec);
+      tx.oncomplete = () => { db.close(); resolve(); };
+      tx.onerror = () => reject(tx.error);
+    };
+    o.onerror = () => reject(o.error);
+  });
+}
+
+async function seed(s) {
+  for (const slug of ['work', 'home']) {
+    await s.enqueue({ type: 'update', slug, path: 'a.md' }, { note: { content: `${slug} text`, dirty: true } });
+    await s.putNote(slug, 'clean.md', { content: 'c' });
+    await rawPut('tree', { slug, snapshot: {} });
+    await rawPut('conflicts', { id: `c-${slug}`, slug });
+  }
+}
+
+describe('countUnsynced and clear (#158)', () => {
+  test('counts dirty copies, queued operations and conflicts, per notebook or overall', async () => {
+    const s = await open();
+    await seed(s);
+    expect(await s.countUnsynced('work')).toEqual({ dirtyNotes: 1, outbox: 1, conflicts: 1 });
+    expect(await s.countUnsynced()).toEqual({ dirtyNotes: 2, outbox: 2, conflicts: 2 });
+    expect(await s.countUnsynced('nope')).toEqual({ dirtyNotes: 0, outbox: 0, conflicts: 0 });
+  });
+
+  test('clear(slug) removes one notebook everywhere and leaves the others', async () => {
+    const s = await open();
+    await seed(s);
+    await s.clear('work');
+    expect(await s.listNotes('work')).toEqual([]);
+    expect(await s.countUnsynced('work')).toEqual({ dirtyNotes: 0, outbox: 0, conflicts: 0 });
+    expect(await s.listNotes('home')).toHaveLength(2);
+    expect((await s.listOutbox()).map((o) => o.slug)).toEqual(['home']);
+    expect(await s.countUnsynced('home')).toEqual({ dirtyNotes: 1, outbox: 1, conflicts: 1 });
+  });
+
+  test('clear() with no slug empties every store but keeps the schema version', async () => {
+    const s = await open();
+    await seed(s);
+    await s.clear();
+    expect(await s.countUnsynced()).toEqual({ dirtyNotes: 0, outbox: 0, conflicts: 0 });
+    expect(await s.listNotes('home')).toEqual([]);
+    expect(await s.schemaVersion()).toBe(1);
+  });
+
+  test('clearing an empty notebook is a no-op', async () => {
+    const s = await open();
+    await expect(s.clear('work')).resolves.toBeUndefined();
+  });
+});

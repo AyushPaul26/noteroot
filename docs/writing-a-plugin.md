@@ -113,7 +113,7 @@ existing `/api/v1/integrations/*` route and the server configuration.
    - the block between the `generated:plugins` markers in `web/sw.js`:
      `PLUGIN_ASSETS` (the plugin files to precache) and `PLUGIN_VERSION`, an
      8-hex hash of the plugin file contents. `STATIC_CACHE` is
-     `noteroot-static-v4-${PLUGIN_VERSION}`, so a changed plugin file gets a new
+     `noteroot-static-v5-${PLUGIN_VERSION}`, so a changed plugin file gets a new
      cache name and the old caches are deleted when the new service worker
      activates.
 

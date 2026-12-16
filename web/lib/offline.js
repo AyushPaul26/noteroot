@@ -279,6 +279,8 @@ export function stopHeartbeat() {
 export async function cacheIfUncontrolled(url, response, cacheStorage = globalThis.caches) {
   if (!cacheStorage) return;
   if (navigator.serviceWorker?.controller) return;
+  // Content from behind a lock is never kept (#158), same rule as sw.js.
+  if (response?.status === 423 || response?.headers?.get?.('X-Noteroot-Offline-Cache') === 'deny') return;
   try {
     const cache = await cacheStorage.open(OFFLINE_CACHE_NAME);
     await cache.put(url, response.clone());

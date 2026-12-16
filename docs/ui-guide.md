@@ -794,7 +794,9 @@ a write can land (today; offline editing is designed, not built: ADR 0009).
   note a second time for it to count as cached.
 - **Encrypted notebooks.** Enabling or locking encryption at rest (Settings
   → Encryption, #93) purges the notebook's offline copies; while the notebook
-  is unlocked, notes you open are cached like any others. File names and the
+  is unlocked, notes you open are still cached for reading like any others,
+  but an encrypted notebook is never kept in the browser's local note store
+  (see *Local copies and unsynced changes* below). File names and the
   tree are hidden on disk (notes are stored under random ids; notebooks
   encrypted before this release keep plain names until you convert them, see
   [Encryption](#encryption)); git history from before encryption (and, after a
@@ -808,6 +810,19 @@ a write can land (today; offline editing is designed, not built: ADR 0009).
   copies that notebook already had. A notebook or folder you have unlocked
   has no offline folder tree either, since the tree would list what the lock
   hides.
+- **Local copies and unsynced changes (#158).** Besides the read cache, the
+  browser keeps a local note store for offline editing (ADR 0009). A locked
+  or encrypted notebook (and a note or folder behind a content lock) is
+  **never stored there** and cannot be edited offline: the edit is refused with
+  an explanation. Signing out, locking or re-locking, enabling or locking
+  encryption, and deleting a notebook clear its local copies. If that would
+  discard changes that have not reached the server yet, you are first asked
+  in a **Unsynced offline changes** dialog that lists them (unsaved note
+  copies, queued changes, unresolved conflicts); **Cancel** stops the action,
+  **Discard them** goes ahead. The copies are removed only after the server
+  accepted the action, so a refused lock or a failed sign-out keeps them.
+  Signing out is the way to clear a shared browser; an expired session does
+  not wipe local data. See the [threat model](threat-model.md).
 - **While offline** the top bar shows an **Offline — read-only** badge.
   **+** (new note) and its ▾ menu, 📅 *Today's note*, **Edit** and the split
   pane's **Edit** are disabled. Everything else that writes — rename, move,

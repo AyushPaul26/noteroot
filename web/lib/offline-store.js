@@ -411,6 +411,51 @@ function makeStore({ db, codec, now, newId, log }) {
     return out;
   }
 
+  /**
+   * Unsynced work held locally, counted without decoding anything: dirty
+   * note copies, queued operations and unresolved conflicts. `slug`
+   * limits the count to one notebook; omit it for the whole store.
+   */
+  function countUnsynced(slug) {
+    const mine = (r) => slug === undefined || r.slug === slug;
+    return run(['notes', 'outbox', 'conflicts'], 'readonly', async ({ notes, outbox, conflicts }) => {
+      const [dirty, ops, conf] = await Promise.all([
+        req(notes.index('dirty').getAll(1)), req(outbox.getAll()), req(conflicts.getAll()),
+      ]);
+      return { dirtyNotes: dirty.filter(mine).length, outbox: ops.filter(mine).length, conflicts: conf.filter(mine).length };
+    });
+  }
+
+  /**
+   * Remove every local record of one notebook (notes, tree snapshot,
+   * outbox operations, conflicts), or of all notebooks when `slug` is
+   * omitted (sign-out, #158). One transaction: either all of it goes or
+   * none. It asks nothing; callers warn about unsynced work first
+   * (offline-policy.js).
+   */
+  function clear(slug) {
+    return serial(() => clearLocked(slug));
+  }
+
+  async function clearLocked(slug) {
+    await run(['notes', 'tree', 'outbox', 'conflicts'], 'readwrite', async (st) => {
+      if (slug === undefined) {
+        await Promise.all(Object.values(st).map((s) => req(s.clear())));
+        return;
+      }
+      const [noteIds, ops, conf] = await Promise.all([
+        req(st.notes.index('slug').getAllKeys(slug)), req(st.outbox.getAll()), req(st.conflicts.getAll()),
+      ]);
+      await Promise.all([
+        ...noteIds.map((id) => req(st.notes.delete(id))),
+        req(st.tree.delete(slug)),
+        ...ops.filter((o) => o.slug === slug).map((o) => req(st.outbox.delete(o.seq))),
+        ...conf.filter((c) => c.slug === slug).map((c) => req(st.conflicts.delete(c.id))),
+      ]);
+    });
+    log.debug('local records cleared', { scope: slug === undefined ? 'all' : 'notebook' });
+  }
+
   async function schemaVersion() {
     const rec = await run(['meta'], 'readonly', ({ meta }) => req(meta.get('schemaVersion')));
     return rec?.value;
@@ -419,7 +464,7 @@ function makeStore({ db, codec, now, newId, log }) {
   return {
     getNote: findNote, listNotes, putNote, removeNote,
     enqueue, listOutbox, updateOp, completeOp,
-    importCrashPad, schemaVersion,
+    importCrashPad, schemaVersion, countUnsynced, clear,
     close: () => db.close(),
   };
 }

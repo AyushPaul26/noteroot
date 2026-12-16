@@ -82,6 +82,9 @@ import { extractAttachmentRefs, rewriteAttachmentRef } from '/lib/import-attachm
 import * as notesApi from '/lib/notes-api.js';
 import { describeEncryption, describeJob, applyKeysWarning, describeEstimate, isEncryptionLocked, MIN_PASSWORD_LEN } from '/lib/encryption.js';
 import { isOnline, setOnline, onOfflineChange, whenOnline, OFFLINE_WRITE_MESSAGE, OFFLINE_CACHE_NAME, cachedNoteTimestamps, offlineCacheSize, startHeartbeat, precacheNotes } from '/lib/offline.js';
+import {
+  excludeScope, releaseScope, resetExclusions, confirmDiscard, unsyncedIn, unsyncedAll, clearScope, clearAll,
+} from '/lib/offline-policy.js';
 import { fetchIntegrationStatus, resetIntegrationStatus, probeIntegration, isIntegrationUsable, integrationHealth, logIntegrationBlocked, karakeepArchive, slinkUpload, isHttpUrl } from '/lib/services.js';
 import {
   isTextFile, IMPORT_ACCEPT, classifyImport, describeImportFiles, looksLikeNoterootExport, archiveEntries, describeArchiveImport,
@@ -180,14 +183,59 @@ refreshAccount().then((s) => {
   if (s.mode === "login" && !s.authenticated) loginGate();
 });
 
+// The local note store and outbox (#150) hold this browser's own copy of
+// notes (#158). Opened only when something has to be checked or cleared,
+// and without the crash-pad import (that belongs to the editing path).
+let localStorePromise = null;
+function localStore() {
+  localStorePromise ??= import('/lib/offline-store.js')
+    .then((m) => m.tryOpenOfflineStore({ storage: null, log: { debug() {}, warn: (...a) => console.info('[offline-store]', ...a) } }))
+    .catch((e) => {
+      console.warn("[offline] local store could not be opened", e);
+      return null;
+    });
+  return localStorePromise;
+}
+
+// Ask before local data with unsynced changes is dropped; true to go ahead.
+// A store that cannot be read never blocks the action it guards.
+async function confirmLocalDiscard(scopeSlug, path, action) {
+  try {
+    const store = await localStore();
+    return await confirmDiscard(
+      store,
+      () => (scopeSlug === null ? unsyncedAll(store) : unsyncedIn(store, scopeSlug, path)),
+      (message) => confirmDialog({ title: "Unsynced offline changes", message, okLabel: "Discard them", danger: true }),
+      { action },
+    );
+  } catch (e) {
+    console.warn("[offline] could not check for unsynced changes", e);
+    return true;
+  }
+}
+
+// Remove the local copies of a scope (null slug: everything).
+async function dropLocalCopies(scopeSlug, path = "") {
+  try {
+    const store = await localStore();
+    if (scopeSlug === null) await clearAll(store);
+    else await clearScope(store, scopeSlug, path);
+  } catch (e) {
+    console.warn("[offline] could not clear local copies", e);
+  }
+}
+
 $("signout")?.addEventListener("click", async () => {
   const btn = $("signout");
+  if (!(await confirmLocalDiscard(null, "", "Signing out clears this browser's offline copies."))) return;
   btn.disabled = true;
   if (!(await signOut())) {
     toast("Could not sign out. Try again.", true);
     btn.disabled = false;
     return;
   }
+  await dropLocalCopies(null);
+  resetExclusions();
   // The offline copies are this browser's own plaintext of the notes.
   try {
     if ("caches" in window) await caches.delete(OFFLINE_CACHE_NAME);
@@ -2973,6 +3021,7 @@ async function boot() {
   storageStatus.refresh(); // not awaited either
   fetchVersion(); // not awaited: never delay the first notebook load
   const { notebooks } = await api("/api/v1/notebooks");
+  for (const n of notebooks) if (n.locked) excludeScope(n.slug, "", "lock");
   fillNotebookOptions(notebooks);
   $("notebooks").onchange = () => onNotebookSelect($("notebooks").value);
   if (!notebooks.length) {
@@ -3875,10 +3924,12 @@ async function actionDeleteNotebook() {
     danger: true,
   });
   if (!ok) return;
+  if (!(await confirmLocalDiscard(target, "", "This notebook is being deleted."))) return;
   await guarded(async () => {
     await flushEditor();
     if (!(await flushSplitOrWarn())) return;
     await notesApi.deleteNotebook(target);
+    await dropLocalCopies(target);
     toast(`Archived notebook “${target}”.`);
     await refreshNotebookList(null);
   });
@@ -5904,8 +5955,11 @@ async function actionLock(node, kindOverride) {
     },
   });
   if (!values || values.__action) return;
+  if (!(await confirmLocalDiscard(slug, target, "Locking keeps this out of the browser's offline storage."))) return;
   try {
     await notesApi.setLock(slug, target, kind, values.password);
+    excludeScope(slug, target, "lock");
+    await dropLocalCopies(slug, target);
     toast(`Locked: ${lockDisplayName(target, kind)}`);
     await refreshTree();
     if (current === target) await openNote(target, null);
@@ -5960,8 +6014,11 @@ async function actionUnlock(node) {
 /** Re-lock a scope, dropping the session that opened it. */
 async function actionRelock(path, kind) {
   if (!slug) return;
+  if (!(await confirmLocalDiscard(slug, path, "Locking keeps this out of the browser's offline storage."))) return;
   try {
     await notesApi.relock(slug, path, kind);
+    excludeScope(slug, path, "lock");
+    await dropLocalCopies(slug, path);
     // Any session-unlocked paths inside the relocked scope are locked again.
     for (const p of [...sessionUnlocked]) {
       if (p === path || isWithin(p, path)) sessionUnlocked.delete(p);
@@ -5995,12 +6052,14 @@ async function actionRemoveLock(node) {
   // retry so the user completes the operation in one flow.
   try {
     await notesApi.removeLock(slug, path, kind);
+    releaseScope(slug, path, "lock");
   } catch (e) {
     if (e.status === 423) {
       const unlocked = await promptUnlock(path, kind);
       if (!unlocked) return;
       try {
         await notesApi.removeLock(slug, path, kind);
+        releaseScope(slug, path, "lock");
       } catch (e2) {
         toast(e2.message, true);
         return;
@@ -6378,6 +6437,8 @@ async function refreshEncryption({ promptIfLocked = false } = {}) {
     const st = await notesApi.encryptionStatus(forSlug);
     if (forSlug !== slug) return; // switched notebooks mid-request
     encryptionState = st;
+    if (st.enabled) excludeScope(forSlug, "", "encryption");
+    else releaseScope(forSlug, "", "encryption");
   } catch (e) {
     console.warn(`[encryption] status check failed for "${forSlug}"`, e);
     return;
@@ -6499,11 +6560,14 @@ async function actionEnableEncryption() {
     },
   });
   if (!values) return;
+  if (!(await confirmLocalDiscard(slug, "", "Encrypted notebooks are kept out of the browser's offline storage."))) return;
   await guarded(async () => {
     // Key derivation and the history archive can take a while before the 202.
     $("encryption-job").textContent = describeJob({ state: "starting", direction: "encrypt" });
     try {
       encryptionState = await notesApi.enableEncryption(slug, values.password);
+      excludeScope(slug, "", "encryption");
+      await dropLocalCopies(slug);
     } catch (e) {
       $("encryption-job").textContent = "";
       throw e;
@@ -6615,8 +6679,11 @@ async function actionCancelEncryption() {
 
 async function actionLockEncryption() {
   if (!slug) return;
+  if (!(await confirmLocalDiscard(slug, "", "Locking keeps this out of the browser's offline storage."))) return;
   await guarded(async () => {
     encryptionState = await notesApi.lockEncryption(slug);
+    excludeScope(slug, "", "encryption");
+    await dropLocalCopies(slug);
     syncEncryptionSettings();
     toast("Locked");
     await globalRefresh();
@@ -6775,6 +6842,7 @@ $("remove-lock-notebook")?.addEventListener("click", async () => {
   if (!ok) return;
   try {
     await notesApi.removeLock(slug, "", "notebook");
+    releaseScope(slug, "", "lock");
     toast("Lock removed");
     await refreshNotebookLock();
     await refreshTree();

@@ -9,6 +9,7 @@
  */
 
 import { isOnline, syncOnlineFromResponse, OfflineError, purgeOfflineNotebook, cacheIfUncontrolled } from './offline.js';
+import { observeResponse } from './offline-policy.js';
 
 const enc = encodeURIComponent;
 
@@ -54,6 +55,7 @@ async function request(method, url, { body, headers = {}, offlineCache = false }
   if (body !== undefined) init.body = body;
   const r = await fetchImpl(url, init);
   syncOnlineFromResponse(r);
+  observeResponse(url, r);
   if (!r.ok) throw await failure(r);
   // 202 is a progress answer, not content (#222): never mirror it.
   if (offlineCache && r.status !== 202) await cacheIfUncontrolled(url, r);
@@ -193,6 +195,7 @@ export async function getSource(slug, path, f = globalThis.fetch) {
   const url = `/n/${enc(slug)}/raw?path=${enc(path)}`;
   const r = await f(url);
   syncOnlineFromResponse(r);
+  observeResponse(url, r);
   if (!r.ok) throw await failure(r);
   await cacheIfUncontrolled(url, r);
   const header = (name) => r.headers?.get?.(name) || '';

@@ -254,6 +254,60 @@ consequences for design decisions elsewhere.
   unlisted peer is not an identity: the request answers 401 and is logged at
   Warn with `forwarded_identity_ignored=true`. `none` trusts no peer.
 
+## Browser data at rest (#158)
+
+What a browser keeps of the vault, for how long, and what clears it. The
+mechanics are in [ADR 0009](adr/0009-offline-editing-and-sync.md); the
+policy code is `web/lib/offline-policy.js`.
+
+| Where | What | How long | Cleared by |
+|---|---|---|---|
+| Cache Storage `noteroot-offline-v1` (service worker, #118) | notes, tree, tags, folder prefs and resized images as served, in plaintext | until cleared; no expiry | Settings → Offline → *Clear cache*, sign-out, a lock engaged on the notebook (that notebook's entries), the browser's site-data clearing |
+| IndexedDB `noteroot-offline` (#150): `notes`, `tree`, `outbox`, `conflicts` | the local copy of notes the browser has seen, edits waiting to sync, unresolved conflicts | a clean copy until it is evicted or cleared; a dirty copy and an outbox entry until they sync or the user discards them | sign-out (everything), notebook delete, enabling or locking encryption (that notebook's records), a content lock or re-lock (the locked folder's, note's or notebook's records), the browser's site-data clearing |
+| localStorage `nr.pad.*` crash pad | unsaved editor text | until saved, discarded or imported into the store | the editor, `clearDrafts` |
+| localStorage `nr.*` preferences | UI settings, templates, last-opened note per notebook | until cleared | the browser's site-data clearing |
+
+- **Never stored.** A response with `X-Noteroot-Offline-Cache: deny` or a
+  `423` is not written to Cache Storage (the service worker) nor to the local
+  note store (`storeFetchedNote`), and an earlier clean copy of that note is
+  evicted. A notebook, folder or note that is locked, or a notebook with
+  encryption at rest enabled, is *excluded*: an offline edit of it is refused
+  with an explanation and nothing is queued (`isOfflineEligible`,
+  `assertOfflineEligible`). Ciphertext and locked plaintext never enter the
+  local note store. The `deny` header is sent only for content locks (the
+  server does not send it for an unlocked encrypted notebook), so the service
+  worker's read cache still keeps notes opened while an encrypted notebook is
+  unlocked (cleared on lock, enable and sign-out above). The exclusion list is kept in memory only, because the paths of
+  protected items must not sit in clear in localStorage; it is rebuilt from
+  the notebook list (locked notebooks), the encryption status of the open
+  notebook and every response. An encrypted notebook that has not been opened
+  since the page loaded is excluded once its status is read or a denied
+  response is seen.
+- **Clearing is explicit and warned.** Sign-out, a lock or encryption taking
+  effect, and a notebook delete count the unsynced work (dirty copies, queued
+  operations, conflicts) first and ask before discarding it; declining stops
+  the action. Records are removed after the server has accepted the action, so
+  a refused lock or a failed sign-out keeps the data. A store that cannot be
+  opened or read never blocks the action it guards.
+- **Shared devices.** Sign-out is the control: it removes the local store,
+  the outbox and the read cache. A session that merely expires does not wipe
+  local data (it would strand queued edits, ADR 0009), and a user who never
+  signs out leaves the data on the device, as with any logged-in web app. On a
+  shared or borrowed browser, sign out, or use a private window.
+- **Protection of the stored records today.** The store's codec seam exists but
+  the encrypting codec of ADR 0009 ("Local data at rest") is not built and its
+  mechanism is still proposed, pending owner decision. Until then the
+  IndexedDB records are readable by anyone with the browser profile or a
+  DevTools session, like the Cache Storage copies. Even the proposed
+  non-extractable key would not defend against a copy of the profile files.
+- **XSS and CSP.** Script running in the page's origin can read the store, the
+  caches and any key held by the page. The sanitising of rendered notes and the
+  CSP (#130) are the controls, and the CSP is only a partial one:
+  `script-src` allows `https://cdn.jsdelivr.net` and `'wasm-unsafe-eval'`, and
+  `img-src` allows `https:`, so a successful injection is not contained by it.
+  The same-origin policy keeps other sites out; nothing here defends against
+  an extension or malware with access to the profile.
+
 ## Route access
 
 Audited by `internal/httpapi/route_audit_test.go`, which parses `server.go`

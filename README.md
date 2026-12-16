@@ -394,7 +394,7 @@ noteroot is an installable web app; it must be served over HTTPS or `localhost`.
 - **Desktop Chrome/Edge**: Settings → Offline → **Install…** (appears when the browser offers it) or the browser's install icon.
 - **Android Chrome**: the same button, or browser menu → *Install app*.
 - **iOS Safari**: Share → *Add to Home Screen* (the app shows a hint, with **Dismiss**). The service worker needs HTTPS or `localhost` on iOS too.
-- **Works offline now**: the app shell loads, and notes, folder trees, tags and resized images you already opened are readable **read-only**. Writing needs a connection. Settings → Offline → **Clear cache** removes the saved copies. Details: [Offline mode](docs/ui-guide.md#offline-mode).
+- **Works offline now**: the app shell loads, and notes, folder trees, tags and resized images you already opened are readable **read-only**. Writing needs a connection. Settings → Offline → **Clear cache** removes the saved copies. Locked and encrypted notebooks are never kept in the browser's local note store, and signing out, locking or deleting a notebook clears its local copies after asking when there are unsynced changes (#158). Details: [Offline mode](docs/ui-guide.md#offline-mode), [threat model](docs/threat-model.md).
 - **Planned, not yet available**: offline editing and sync ([ADR 0009](docs/adr/0009-offline-editing-and-sync.md), epic #148).
 
 ## Development

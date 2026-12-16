@@ -132,7 +132,7 @@ Plugins load offline after a first online visit.
 - the block between the `generated:plugins` markers in `web/sw.js`:
   `PLUGIN_ASSETS` (the precached plugin files) and `PLUGIN_VERSION`, an 8-hex
   hash of the plugin file contents. `STATIC_CACHE` is
-  `noteroot-static-v4-${PLUGIN_VERSION}`, so a changed plugin file gives a new
+  `noteroot-static-v5-${PLUGIN_VERSION}`, so a changed plugin file gives a new
   cache name and `activate` deletes the old caches.
 
 Reasons: the service worker cannot import the registry or list a directory at
@@ -236,7 +236,7 @@ question below, not a decision.
   removes that hand-edit risk. Before #180 `STATIC_CACHE` was a fixed name
   and static files are cache-first, so a changed plugin file needs a cache
   version change to be picked up. Since #180 the cache name carries a hash of
-  the plugin files (`noteroot-static-v4-<hash>`); it must stay compatible with
+  the plugin files (`noteroot-static-v5-<hash>`); it must stay compatible with
   #160 (safe module upgrades).
 - Plugins must not write notes or call the API in a way that bypasses the
   offline layer that #148 defines for the core.

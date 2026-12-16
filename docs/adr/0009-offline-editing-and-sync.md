@@ -3,7 +3,8 @@
 **Status:** accepted for the architecture. Conflict handling: decided
 provisionally by #175 (`status: provisional`; autopilot decision, no owner
 reply was available, the owner may overturn it). The local data at rest
-mechanism (#158) is still **proposed, pending owner decision**. Both are
+mechanism (#158) is still **proposed, pending owner decision**; the
+exclusions and clearing of #158 are implemented (see the Exclusions section). Both are
 marked in the text. Supersedes
 [ADR 0001](0001-no-local-first.md).
 **Date:** 2026-12
@@ -336,6 +337,16 @@ decision**.
   stored. Ciphertext and locked plaintext never enter the local store. On
   lock, enabling encryption and notebook delete, local records of that
   notebook are removed after warning about unsynced changes.
+  **Implemented (#158)** in `web/lib/offline-policy.js` and `web/app.js`.
+  Decision: the exclusion list is **memory-only**. Paths of protected items
+  must not be written to localStorage in clear, and an excluded scope has no
+  local copy to protect after a reload (it was never stored, or was cleared
+  when the lock took effect). The list is rebuilt from the notebook list, the
+  lock and encryption status and every response. The records are cleared after
+  the server accepted the action, also on sign-out; a confirmation names the
+  unsynced changes first and declining stops the action. The at-rest codec
+  (sealing, key) stays **proposed, pending owner decision**; the store's codec
+  is still the identity.
 - **Attachments (#157)**: out of v1, deferred to a later version (owner
   decision, labelled `deferred`). A note that references an attachment can
   still be edited; uploading while offline stays unavailable and keeps
@@ -422,7 +433,7 @@ decision**.
 | #155 | Sync engine rules (status states: pending, syncing, paused needs login, conflicts, failed); uses `state` of the outbox |
 | #156 | Exclusions (local search fallback in v1); Data model (`notes`, `tree`) |
 | #157 | Exclusions: deferred, out of v1 |
-| #158 | Exclusions (encrypted and locked notebooks); Local data at rest (proposed) |
+| #158 | Exclusions (encrypted and locked notebooks): implemented, exclusion list memory-only; Local data at rest: proposed, not built |
 | #159 | Decision 3 and 4 (`Idempotency-Key`, retention, no change cursor) |
 | #160 | Service worker upgrade safety |
 | #161 | Tested end to end across all sections (Playwright); depends on #160 |

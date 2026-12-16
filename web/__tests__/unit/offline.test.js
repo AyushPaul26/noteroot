@@ -455,6 +455,19 @@ describe('cacheIfUncontrolled (#125)', () => {
     expect(c.cache.put).toHaveBeenCalledWith('/n/nb/note?path=a.md', 'cloned-response');
   });
 
+  test('content behind a lock is never written: the deny header and a 423 are refused (#158)', async () => {
+    const c = fakeCaches();
+    const clone = () => 'cloned-response';
+    const denied = { clone, status: 200, headers: new Headers({ 'X-Noteroot-Offline-Cache': 'deny' }) };
+    const locked = { clone, status: 423, headers: new Headers() };
+    await withServiceWorker(null, () => cacheIfUncontrolled('/n/nb/note?path=a.md', denied, c));
+    await withServiceWorker(null, () => cacheIfUncontrolled('/n/nb/note?path=a.md', locked, c));
+    expect(c.open).not.toHaveBeenCalled();
+    const plain = { clone, status: 200, headers: new Headers() };
+    await withServiceWorker(null, () => cacheIfUncontrolled('/n/nb/note?path=a.md', plain, c));
+    expect(c.cache.put).toHaveBeenCalledTimes(1);
+  });
+
   test('a response without a working clone() is swallowed, not thrown', async () => {
     const c = fakeCaches();
     await withServiceWorker(null, () => expect(cacheIfUncontrolled('/n/nb/note?path=a.md', {}, c)).resolves.toBeUndefined());

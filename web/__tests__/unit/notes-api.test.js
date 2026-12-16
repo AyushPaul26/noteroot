@@ -14,6 +14,7 @@ import {
   getSidebarHidden, putSidebarHidden,
 } from '../../lib/notes-api.js';
 import { setOnline, isOnline, OFFLINE_CACHE_NAME } from '../../lib/offline.js';
+import { resetExclusions, isOfflineEligible } from '../../lib/offline-policy.js';
 
 afterEach(() => setOnline(true));
 
@@ -991,5 +992,36 @@ describe('sidebar preference (#277)', () => {
   test('putSidebarHidden surfaces the refusal to hide the trash', async () => {
     const f = mockFetch([{ status: 400, body: { error: 'the trash section is always visible and cannot be hidden' } }]);
     await expect(putSidebarHidden(['trash'], f)).rejects.toMatchObject({ status: 400 });
+  });
+});
+
+describe('offline exclusions learnt from responses (#158)', () => {
+  const answer = (status, headers = {}) => jest.fn(async () => ({
+    ok: status < 300, status, statusText: '',
+    headers: { get: (n) => headers[n] ?? null },
+    json: async () => ({}), text: async () => 'body', clone() { return this; },
+  }));
+
+  beforeEach(() => resetExclusions());
+  afterAll(() => resetExclusions());
+
+  test('a 423 on a note read excludes that note from offline editing', async () => {
+    await expect(getNote('nbx', 'a.md', answer(423))).rejects.toMatchObject({ status: 423 });
+    expect(isOfflineEligible('nbx', 'a.md')).toBe(false);
+    expect(isOfflineEligible('nbx', 'b.md')).toBe(true);
+  });
+
+  test('the deny header on a tree read excludes the notebook; a normal one lifts it', async () => {
+    await getTree('nbx', answer(200, { 'X-Noteroot-Offline-Cache': 'deny' }));
+    expect(isOfflineEligible('nbx', 'any.md')).toBe(false);
+    await getTree('nbx', answer(200));
+    expect(isOfflineEligible('nbx', 'any.md')).toBe(true);
+  });
+
+  test('getSource learns from the response too', async () => {
+    await expect(getSource('nbx', 'a.md', answer(423))).rejects.toMatchObject({ status: 423 });
+    expect(isOfflineEligible('nbx', 'a.md')).toBe(false);
+    await getSource('nbx', 'a.md', answer(200));
+    expect(isOfflineEligible('nbx', 'a.md')).toBe(true);
   });
 });
