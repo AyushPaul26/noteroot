@@ -1,5 +1,5 @@
 import { jest } from '@jest/globals';
-import { pomodoroPlugin } from '../../lib/plugins/pomodoro.js';
+import { pomodoroPlugin } from '../../plugins/pomodoro/plugin.js';
 import { getUiPluginPrefs } from '../../lib/ui-plugins.js';
 
 let handle = null;

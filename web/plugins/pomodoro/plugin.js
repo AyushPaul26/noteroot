@@ -13,7 +13,7 @@
  * dialog is shown instead of the flash.  Completed pomodoros in the
  * current session are counted.
  */
-import { getUiPluginPrefs, setUiPluginPrefs } from "../ui-plugins.js";
+import { getUiPluginPrefs, setUiPluginPrefs } from "../../lib/ui-plugins.js";
 
 export const pomodoroPlugin = {
   id: "pomodoro",
@@ -444,3 +444,5 @@ function mountPomodoro() {
     },
   };
 }
+
+export default pomodoroPlugin;

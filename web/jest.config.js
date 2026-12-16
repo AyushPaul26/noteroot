@@ -11,6 +11,7 @@ export default {
   transformIgnorePatterns: ['/node_modules/'],
   collectCoverageFrom: [
     'lib/**/*.js',
+    'plugins/**/*.js',
     '!**/node_modules/**',
     '!**/vim/**',
     '!lib/turndown*.js', // vendored third-party bundle
@@ -31,5 +32,6 @@ export default {
     '^/lib/vim-mode\\.js$': '<rootDir>/lib/vim-mode.js',
     '^/lib/panels\\.js$': '<rootDir>/lib/panels.js',
     '^/lib/(.*)$': '<rootDir>/lib/$1',
+    '^/plugins/(.*)$': '<rootDir>/plugins/$1',
   },
 };

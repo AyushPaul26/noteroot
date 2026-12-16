@@ -5,9 +5,9 @@ import { jest } from '@jest/globals';
 import { createRegistry, validateManifest, CONTRIBUTION_TYPES } from '../../lib/plugin-registry.js';
 import { TOPBAR_ITEMS, addTopbarItem, removeTopbarItem, getTopbarLayout, setTopbarLayout } from '../../lib/prefs.js';
 import { renderTopbarSettings } from '../../lib/topbar-settings.js';
-import { calendarPlugin } from '../../lib/plugins/calendar.js';
-import { pomodoroPlugin } from '../../lib/plugins/pomodoro.js';
-import { htmlRendererPlugin } from '../../lib/plugins/html-renderer.js';
+import { calendarPlugin } from '../../plugins/calendar/plugin.js';
+import { pomodoroPlugin } from '../../plugins/pomodoro/plugin.js';
+import { htmlRendererPlugin } from '../../plugins/html-renderer/plugin.js';
 
 const manifest = (over = {}) => ({
   id: 'demo', name: 'Demo', description: 'A demo plugin', kind: 'ui',

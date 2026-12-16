@@ -19,7 +19,7 @@ export APP_BUILD_NUMBER := $(word 2,$(subst +, ,$(VERSION_SRC)))
 # Compose CLI: v2 plugin by default; set COMPOSE=docker-compose for v1.
 COMPOSE ?= docker compose
 
-.PHONY: help setup tidy fmt vet lint test vuln check \
+.PHONY: help setup tidy fmt vet lint test vuln check plugins \
         build run dev guard \
         notebook-new notebook-ls data-wipe \
         docker-build docker-up docker-down docker-logs \
@@ -73,6 +73,10 @@ vuln:
 
 ## check: fmt, vet, lint, test, vuln in one pass
 check: fmt vet lint test vuln
+
+## plugins: regenerate web/plugins/index.js and the plugin block of web/sw.js (#180)
+plugins:
+	node scripts/gen-plugins.mjs
 
 ## build: compile to bin/noteroot
 build:

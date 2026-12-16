@@ -133,3 +133,5 @@ function mountCalendar() {
     },
   };
 }
+
+export default calendarPlugin;

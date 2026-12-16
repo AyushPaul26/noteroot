@@ -1,4 +1,4 @@
-import { htmlRendererPlugin } from '../../lib/plugins/html-renderer.js';
+import { htmlRendererPlugin } from '../../plugins/html-renderer/plugin.js';
 
 let handle;
 afterEach(() => {

@@ -1,7 +1,7 @@
 # ADR 0010 — Plugins vs integrations, and the front-end plugin model
 
 **Status:** accepted (design; implementation in #179-#183; the contract and
-registry of #179 are implemented). Decisions 1, 3, 4
+registry of #179 and the plugin layout and precache of #180 are implemented). Decisions 1, 3, 4
 and 5 rest on the assumptions of #177 and await owner confirmation.
 **Date:** 2026-12
 **Issue:** #178. Umbrella: #177. Implementation: #179, #180, #181, #182,
@@ -23,7 +23,7 @@ things today, and the two overlap.
 What exists in the code:
 
 - **Front-end plugins** (#67): `calendar`, `pomodoro` and `html-renderer` in
-  `web/lib/plugins/`. Each is a plain object `{id, name, description,
+  `web/lib/plugins/<id>.js` (moved to `web/plugins/<id>/plugin.js` by #180). Each is a plain object `{id, name, description,
   init(slug), destroy()}` (`web/lib/ui-plugins.js`). Before #179 they were
   listed in a hard-coded `UI_PLUGIN_REGISTRY` in `web/app.js`; they now carry
   manifests and register into the registry (see below). They are enabled per notebook in
@@ -32,7 +32,7 @@ What exists in the code:
   have a top bar button (`#cal-toggle`, `#pomo-toggle`), the HTML renderer has
   none. #168 added a `plugin` field to
   `TOPBAR_ITEMS` in `web/lib/prefs.js` so the top bar knew which entries
-  belonged to a plugin; #179 removed it. The service worker lists the three files by hand
+  belonged to a plugin; #179 removed it. Before #180 the service worker listed the three files by hand
   (`web/sw.js`, `STATIC_ASSETS`).
 - **Server-side (Lua) plugins** (#68): `internal/plugins`. A directory
   `.notebook/plugins/<dir>/` with `plugin.toml` (`name`, `version`,
@@ -114,15 +114,37 @@ items (theme, help) plus the items of the plugins registered at the moment
 contract. The #168 behaviour is kept (registered only while enabled, hidden
 stays hidden, phone Plugins menu lists only enabled, non-hidden plugins).
 Calendar, Pomodoro and the HTML renderer carry manifests; moving their files
-to `web/plugins/<id>/` is #180/#181.
+to `web/plugins/<id>/` is #180/#181 (the move is done, see below).
 
 ### Plugins live in `web/plugins/<id>/` and are precached (#180)
 
-Each plugin has its own directory with its manifest and code. The service
-worker's precache list is built from the registered plugins, with no
-hand-edited plugin entries in `web/sw.js`. A changed plugin file must produce a
-new cache version and remove old entries. Plugins must load offline after a
-first online visit.
+**Implemented in #180.** Each plugin has its own directory
+`web/plugins/<id>/plugin.js` whose default export is the plugin object
+(manifest and code). The service worker's precache list is built from these
+directories, with no hand-edited plugin entries in `web/sw.js`. A changed
+plugin file produces a new cache version and the old entries are removed.
+Plugins load offline after a first online visit.
+
+**Decision: two generated files, committed.** `node scripts/gen-plugins.mjs`
+(`make plugins`) scans `web/plugins/*/plugin.js` and writes:
+
+- `web/plugins/index.js`, `UI_PLUGINS`, the list `app.js` imports and registers;
+- the block between the `generated:plugins` markers in `web/sw.js`:
+  `PLUGIN_ASSETS` (the precached plugin files) and `PLUGIN_VERSION`, an 8-hex
+  hash of the plugin file contents. `STATIC_CACHE` is
+  `noteroot-static-v4-${PLUGIN_VERSION}`, so a changed plugin file gives a new
+  cache name and `activate` deletes the old caches.
+
+Reasons: the service worker cannot import the registry or list a directory at
+run time, and a static file server has no listing, so the list must exist as
+text before the worker is served; committing the output keeps the app
+buildable and testable without a build step. `--check` writes nothing and
+exits 1 when either file is stale; a jest test
+(`web/__tests__/unit/gen-plugins.test.js`) runs it so a forgotten
+`make plugins` fails the tests. Limit: files that are not plugins still rely
+on the manual `v4` bump in `sw.js`; only plugin files are versioned
+automatically. Plugin files are same-origin module files, with no inline or
+remote script (CSP).
 
 ### Built-ins migrate onto the contract (#181)
 
@@ -201,10 +223,11 @@ question below, not a decision.
 - **#148 / #160.** Plugin files must be in the precache so the shell boots and
   plugins load offline. `cache.addAll` in `web/sw.js` is all-or-nothing, so a
   missing plugin file breaks install for every file; the generated list
-  removes that hand-edit risk. Today `STATIC_CACHE` is a fixed name
-  (`noteroot-static-v1`) and static files are cache-first, so a changed plugin
-  file needs a cache version change to be picked up (#180); this must be
-  designed together with #160 (safe module upgrades) and not conflict with it.
+  removes that hand-edit risk. Before #180 `STATIC_CACHE` was a fixed name
+  and static files are cache-first, so a changed plugin file needs a cache
+  version change to be picked up. Since #180 the cache name carries a hash of
+  the plugin files (`noteroot-static-v4-<hash>`); it must stay compatible with
+  #160 (safe module upgrades).
 - Plugins must not write notes or call the API in a way that bypasses the
   offline layer that #148 defines for the core.
 
@@ -231,13 +254,13 @@ question below, not a decision.
 
 ## Consequences
 
-- Adding a shipped plugin is a new `web/plugins/<id>/` directory; `app.js`,
-  `prefs.js` and `sw.js` are not edited by hand.
+- Adding a shipped plugin is a new `web/plugins/<id>/plugin.js` plus
+  `make plugins`; `app.js`, `prefs.js` and `sw.js` are not edited by hand.
 - The vocabulary is fixed and can be checked in docs and labels (#183 acceptance).
 - Settings groups follow the terms; existing storage keys and API routes keep
   working, so there is no data migration.
-- A build or listing step must feed the precache list, and the cache version
-  must change with plugin files (#180).
+- `make plugins` feeds the precache list and the cache version from the plugin
+  files (#180); the generated files are committed and checked by a test.
 - The capability declaration is documentation plus host gating, not a security
   boundary, until user-installed plugins are designed.
 - Lua plugins and webhook integrations are untouched.

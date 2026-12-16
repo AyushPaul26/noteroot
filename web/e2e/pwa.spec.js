@@ -107,8 +107,8 @@ test('the manifest is served and valid, and the service worker controls the page
   }
   expect(await page.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true);
   // Everything precached at install is in the static cache.
-  const cached = await page.evaluate(async () => (await (await caches.open('noteroot-static-v4')).keys()).map((r) => new URL(r.url).pathname));
-  expect(cached).toEqual(expect.arrayContaining(['/', '/app.js', '/manifest.json', '/icons/icon-192.png', '/icons/apple-touch-icon.png', '/lib/install.js']));
+  const cached = await page.evaluate(async () => (await (await caches.open((await caches.keys()).find((k) => k.startsWith('noteroot-static-v4-')))).keys()).map((r) => new URL(r.url).pathname));
+  expect(cached).toEqual(expect.arrayContaining(['/', '/app.js', '/manifest.json', '/icons/icon-192.png', '/icons/apple-touch-icon.png', '/lib/install.js', '/plugins/index.js', '/plugins/calendar/plugin.js', '/plugins/pomodoro/plugin.js']));
 });
 
 for (const [name, viewport] of [['desktop', { width: 1280, height: 800 }], ['mobile', { width: 400, height: 800 }]]) {
@@ -157,4 +157,21 @@ test('the install entry stays hidden until beforeinstallprompt, then installs on
   await page.click('#install-app');
   await expect(page.locator('#install-row')).toBeHidden();
   expect(await page.evaluate(() => window.__promptCalls)).toBe(1);
+});
+
+test('an enabled plugin loads and mounts with the network off after one online visit (#180)', async ({ page, context }) => {
+  await page.addInitScript((slug) => {
+    localStorage.setItem(`noteroot_uiplugins_${slug}`, JSON.stringify({ calendar: true }));
+  }, SLUG);
+  await openApp(page);
+  await expect(page.locator('#cal-toggle')).toBeVisible();
+  const caches = await page.evaluate(() => caches.keys());
+  expect(caches.filter((k) => k.startsWith('noteroot-static-'))).toHaveLength(1);
+
+  await context.setOffline(true);
+  await page.reload();
+  await waitForTree(page);
+  await expect(page.locator('#cal-toggle')).toBeVisible();
+  await expect(page.locator('#cal-widget')).toHaveCount(1);
+  await context.setOffline(false);
 });

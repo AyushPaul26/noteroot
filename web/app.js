@@ -12,9 +12,7 @@ import { fetchPanels, renderPanelChips } from '/lib/panels.js';
 import { decidePaste, getHtml, getPlainText } from '/lib/paste.js';
 import { getUiPluginEnabled, setUiPluginEnabled, syncUiPlugins, destroyAllUiPlugins, stopUiPlugin } from '/lib/ui-plugins.js';
 import { createRegistry } from '/lib/plugin-registry.js';
-import { htmlRendererPlugin } from '/lib/plugins/html-renderer.js';
-import { calendarPlugin } from '/lib/plugins/calendar.js';
-import { pomodoroPlugin } from '/lib/plugins/pomodoro.js';
+import { UI_PLUGINS } from '/plugins/index.js';
 
 // Front-end plugins register through the contract (#179); their top bar items
 // join the top bar registry while they are registered.
@@ -30,7 +28,7 @@ const pluginRegistry = createRegistry({
     renderPluginsSection();
   },
 });
-for (const p of [htmlRendererPlugin, calendarPlugin, pomodoroPlugin]) pluginRegistry.register(p);
+for (const p of UI_PLUGINS) pluginRegistry.register(p);
 import { describeStatus, humanSize } from '/lib/stats.js';
 function shouldUseVim() {
   return shouldUseVimCore({ checkCompatibility: () => checkBrowserCompatibility() });

@@ -1,5 +1,5 @@
 import { jest } from '@jest/globals';
-import { calendarPlugin } from '../../lib/plugins/calendar.js';
+import { calendarPlugin } from '../../plugins/calendar/plugin.js';
 
 let handle;
 beforeEach(() => {

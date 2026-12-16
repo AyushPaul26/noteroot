@@ -57,3 +57,5 @@ function applyHtmlRenderer() {
     frame.insertAdjacentElement("afterend", toggle);
   }
 }
+
+export default htmlRendererPlugin;

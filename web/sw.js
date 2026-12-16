@@ -10,7 +10,19 @@
 // backups, uploads, every other mutation) is never cached: either it
 // would be too large to keep around, or it must never be served stale.
 
-const STATIC_CACHE = "noteroot-static-v4";
+// BEGIN generated:plugins (scripts/gen-plugins.mjs, do not edit by hand)
+const PLUGIN_VERSION = "64af7ee7";
+const PLUGIN_ASSETS = [
+  "/plugins/index.js",
+  "/plugins/calendar/plugin.js",
+  "/plugins/html-renderer/plugin.js",
+  "/plugins/pomodoro/plugin.js",
+];
+// END generated:plugins
+
+// The plugin version is a hash of the plugin files: a changed plugin file gets a new
+// cache name, and the old one is deleted on activate (#180).
+const STATIC_CACHE = `noteroot-static-v4-${PLUGIN_VERSION}`;
 const OFFLINE_CACHE = "noteroot-offline-v1";
 // app.js is loaded as `<script type="module">`: the browser must fetch
 // its entire static `import` graph before any of it can run, so every
@@ -26,6 +38,7 @@ const OFFLINE_CACHE = "noteroot-offline-v1";
 // redirected response from the cache; web/__tests__/unit/sw.test.js
 // checks this list against the real import graph.
 const STATIC_ASSETS = [
+  ...PLUGIN_ASSETS,
   "/",
   "/app.js",
   "/style.css",
@@ -54,9 +67,6 @@ const STATIC_ASSETS = [
   "/lib/offline.js",
   "/lib/panels.js",
   "/lib/paste.js",
-  "/lib/plugins/calendar.js",
-  "/lib/plugins/html-renderer.js",
-  "/lib/plugins/pomodoro.js",
   "/lib/plugin-registry.js",
   "/lib/prefs.js",
   "/lib/scratchpad.js",
