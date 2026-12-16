@@ -12,8 +12,6 @@ export const COLLAPSIBLE = [
   { elementId: 'themebtn', label: 'Theme' },
   { elementId: 'helpbtn', label: 'Help' },
   { elementId: 'settingsbtn', label: 'Settings' },
-  { elementId: 'cal-toggle', label: 'Calendar' },
-  { elementId: 'pomo-toggle', label: 'Pomodoro' },
 ];
 
 const HIDDEN_CLASS = 'topbar-hidden';

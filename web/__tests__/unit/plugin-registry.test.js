@@ -122,3 +122,22 @@ describe('built-in plugins satisfy the contract', () => {
     expect(Object.keys(htmlRendererPlugin.contributes)).toEqual([]);
   });
 });
+
+describe('saved state under the old storage keys still applies (#181)', () => {
+  test('enablement per notebook and per-user preferences survive the move onto the contract', async () => {
+    const { getUiPluginEnabled, getUiPluginPrefs, syncUiPlugins, destroyAllUiPlugins } = await import('../../lib/ui-plugins.js');
+    window.localStorage.setItem('noteroot_uiplugins_nb', JSON.stringify({ demo: true }));
+    window.localStorage.setItem('noteroot_uipluginprefs', JSON.stringify({ pomodoro: { workMinutes: 30 } }));
+    expect(getUiPluginPrefs('pomodoro')).toEqual({ workMinutes: 30 });
+    expect(getUiPluginEnabled('nb', 'demo')).toBe(true);
+    expect(getUiPluginEnabled('nb', 'calendar')).toBe(false);
+
+    const init = jest.fn(() => ({ destroy() {} }));
+    registry.register(manifest({ init }));
+    registry.register(manifest({ id: 'off', contributes: {}, init: jest.fn() }));
+    await syncUiPlugins('nb', registry.list());
+    expect(init).toHaveBeenCalledWith('nb');
+    expect(registry.get('off').init).not.toHaveBeenCalled();
+    destroyAllUiPlugins();
+  });
+});

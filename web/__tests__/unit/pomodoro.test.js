@@ -199,6 +199,18 @@ describe('notifications', () => {
     expect($('#pomo-widget').classList.contains('pomo-flash')).toBe(false);
   });
 
+  test('a running countdown keeps counting when the layout hides its top bar button (#181)', () => {
+    jest.useFakeTimers();
+    mount();
+    $('.pomo-start').click();
+    jest.advanceTimersByTime(3000);
+    expect(time()).toBe('24:57');
+    toggleBtn().classList.add('topbar-hidden'); // what applyTopbarLayout does
+    jest.advanceTimersByTime(3000);
+    expect(time()).toBe('24:54');
+    expect(toggleBtn().classList.contains('running')).toBe(true);
+  });
+
   test('a hidden widget pops a "Time is up" dialog instead', () => {
     jest.useFakeTimers();
     mount();
