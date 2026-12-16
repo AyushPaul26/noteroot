@@ -118,11 +118,14 @@ describe('sign-out', () => {
 
   test('confirming signs out and empties the local note store and outbox', async () => {
     const err = jest.spyOn(console, 'error').mockImplementation(() => {}); // jsdom: reload is not implemented
+    localStorage.setItem('nr.offline.plain', '["nb"]');
     $('signout').click();
     await answer(true, 'confirmation');
     await until(() => requests.includes('POST /api/v1/auth/logout'), 'logout request');
     await sleep(50);
     expect(await counts()).toEqual({ nb: 0, other: 0 });
+    // the "checked, not protected" marker goes too (#158): proven again online
+    expect(localStorage.getItem('nr.offline.plain')).toBeNull();
     err.mockRestore();
   });
 

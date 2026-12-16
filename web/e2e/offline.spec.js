@@ -149,8 +149,8 @@ test('a note opened while online still opens, read-only, after going offline and
   await page.locator('#tree [data-path="cached.md"]').click();
   await expect(page.locator('#note')).toContainText('opened while online');
 
-  // Read-only: the Edit button and the topbar status both say so.
-  await expect(page.locator('#editbtn')).toBeDisabled();
+  // Editing an opened note stays possible (#151); the topbar says we are offline.
+  await expect(page.locator('#editbtn')).toBeEnabled();
   await expect(page.locator('#netstatus')).toContainText('Offline');
 
   await context.setOffline(false);
@@ -174,8 +174,8 @@ test('going offline disables mutating controls; coming back online restores them
 
   await context.setOffline(true);
   await page.evaluate(() => window.dispatchEvent(new Event('offline')));
-  await expect(page.locator('#editbtn')).toBeDisabled();
-  await expect(page.locator('#new-note')).toBeDisabled();
+  await expect(page.locator('#editbtn')).toBeEnabled(); // editing offline is allowed (#151)
+  await expect(page.locator('#new-note')).toBeDisabled(); // creating waits for #152
 
   await context.setOffline(false);
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
@@ -270,20 +270,59 @@ test('Reload fetches the open note again and refreshes its offline copy', async 
   await context.setOffline(false);
 });
 
-test('offline, the E shortcut does not open the editor', async ({ page, context }) => {
+test('offline, the E shortcut opens the editor for a note kept on this device (#151)', async ({ page, context }) => {
   await openApp(page);
   await page.locator('#tree [data-path="cached.md"]').click();
   await expect(page.locator('#note')).toContainText('opened while online');
+  await page.waitForTimeout(300);
 
   await context.setOffline(true);
   await page.evaluate(() => window.dispatchEvent(new Event('offline')));
-  await expect(page.locator('#editbtn')).toBeDisabled();
-  // The shortcut does not go through the disabled button.
   await page.keyboard.press('e');
-  await expect(page.locator('#toast')).toContainText('read-only until you');
-  await expect(page.locator('#editor')).toBeHidden();
-  await expect(page.locator('#note')).toContainText('opened while online');
+  await expect(page.locator('#editor')).toBeVisible();
   await context.setOffline(false);
+});
+
+test('a note edited offline is saved on this device and queued, reopens with the local text, and nothing is lost (#151)', async ({ page, context }) => {
+  await put('offline-edit.md', '# Offline edit\n\nServer text.\n');
+  await openApp(page);
+  await page.locator('#tree [data-path="offline-edit.md"]').click();
+  await expect(page.locator('#note')).toContainText('Server text.');
+  await page.waitForTimeout(500); // the service worker and the local copy settle
+
+  await context.setOffline(true);
+  await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+  await page.click('#editbtn');
+  await expect(page.locator('#editor')).toBeVisible();
+  await page.fill('#editbody', '# Offline edit\n\nWritten without a connection.\n');
+  await page.click('#savebtn');
+  await expect(page.locator('#savestate')).toContainText('Saved on this device');
+  await expect(page.locator('#banner')).toBeEmpty(); // not a conflict
+  await page.click('#closebtn');
+  await expect(page.locator('#editor')).toBeHidden();
+
+  // Reopening shows the local text, labelled, not the cached server copy.
+  await expect(page.locator('#unsynced-banner')).toContainText('unsynced edit');
+  await expect(page.locator('#note')).toContainText('Written without a connection.');
+  await expect(page.locator('#note')).not.toContainText('Server text.');
+
+  // The update waits in IndexedDB with the sha the edit started from.
+  const readOutbox = () => page.evaluate(() => new Promise((resolve, reject) => {
+    const o = indexedDB.open('noteroot-offline');
+    o.onerror = () => reject(o.error);
+    o.onsuccess = () => {
+      const db = o.result;
+      const r = db.transaction('outbox').objectStore('outbox').getAll();
+      r.onsuccess = () => { db.close(); resolve(r.result.map((x) => ({ type: x.type, slug: x.slug, state: x.state }))); };
+    };
+  }));
+  expect(await readOutbox()).toEqual([{ type: 'update', slug: SLUG, state: 'pending' }]);
+
+  // Back online: replay is #153, so the edit is still queued, not dropped or faked as synced.
+  await context.setOffline(false);
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(page.locator('#note')).toContainText('Written without a connection.');
+  expect(await readOutbox()).toHaveLength(1);
 });
 
 test('offline, the second pane is read-only and says why a note is missing', async ({ page, context }) => {

@@ -774,9 +774,11 @@ Settings → Top bar (Calendar and Pomodoro today). This replaces the Plugins-on
 
 ## Offline mode
 
-What you have already read stays readable without a connection, **read-only**.
-Nothing is edited, queued or synced offline — the server stays the only place
-a write can land (today; offline editing is designed, not built: ADR 0009).
+What you have already read stays readable without a connection, and an
+opened note can be **edited offline** (#151): the edit is saved on this device
+and queued. It is sent to the server by the sync engine (#153, not built yet:
+until then the edit waits on this device, and the status says so). Creating,
+renaming, moving and deleting offline are still refused (#152).
 
 - **What is kept**: the app itself, the notebook list and — every time you
   open them while online — a note, its notebook's folder tree, tags and folder
@@ -823,14 +825,25 @@ a write can land (today; offline editing is designed, not built: ADR 0009).
   accepted the action, so a refused lock or a failed sign-out keeps them.
   Signing out is the way to clear a shared browser; an expired session does
   not wipe local data. See the [threat model](threat-model.md).
-- **While offline** the top bar shows an **Offline — read-only** badge.
-  **+** (new note) and its ▾ menu, 📅 *Today's note*, **Edit** and the split
-  pane's **Edit** are disabled. Everything else that writes — rename, move,
-  delete, restore, task-list checkboxes, locking and unlocking, import,
-  notebook create/rename/delete, a save from an editor that was already
-  open — is refused with *"You're offline — notebooks are read-only until
-  you're back online."* Everything comes back by itself when the connection
-  does.
+- **While offline** the top bar shows an **Offline — edits are saved on this
+  device** badge. **+** (new note) and its ▾ menu, 📅 *Today's note* and the
+  split pane's **Edit** are disabled. **Edit** stays on for a note of a
+  notebook that is not locked or encrypted and that this browser has checked
+  while online (otherwise it explains why not). Saving (autosave, **Done**,
+  **Save**) shows **Saved on this device, will sync when online**; that is not
+  an error and not a conflict. Further saves of the same note keep one queued
+  update with your latest text, still guarded by the version you started from.
+  Reopening the note offline shows your unsynced text, not the older cached
+  copy. There is no markdown renderer in the browser, so it appears as source
+  text under the banner **Showing your unsynced edit**; the formatted view is
+  back once the edit has synced. Everything else that writes — rename, move,
+  delete, restore, locking and unlocking, import, settings, tokens, plugins,
+  notebook create/rename/delete — is refused with *"You're offline —
+  notebooks are read-only until you're back online."* A locked or encrypted
+  notebook is never kept or queued: the edit is refused with an explanation.
+  A save that fails with a network error although the app thought it was
+  online is queued the same way. Everything comes back by itself when the
+  connection does.
 - Unlike that badge, which only appears once you're offline, a small
   **connectivity dot** just left of the *noteroot* title in the top bar is
   always visible: green while online, red once the browser/service worker
@@ -875,9 +888,9 @@ a write can land (today; offline editing is designed, not built: ADR 0009).
   - Nothing is offered when the app already runs standalone, minimal-ui or
     fullscreen. Offline, an installed app opened on a route the cache lacks
     shows the cached shell.
-- **Planned, not yet available**: editing and syncing offline
-  ([ADR 0009](adr/0009-offline-editing-and-sync.md), epic #148). Today writing
-  needs a connection.
+- **Planned, not yet available**: sending queued edits when the connection
+  returns, conflict handling, offline create, rename, move and delete
+  ([ADR 0009](adr/0009-offline-editing-and-sync.md), epic #148).
 - A note you never opened in this browser shows a **You're offline** screen
   rather than an error. An image that was never loaded shows a *Not available
   offline* placeholder instead of the broken-attachment recovery card (above),
@@ -934,7 +947,7 @@ keys in the current browser.
 
 The offline copies (see Offline mode, above) are not `localStorage` keys: they
 live in the browser's Cache Storage (`noteroot-offline-v1` for notes and
-images, `noteroot-static-v6-…` for the app itself). Exporting, importing or
+images, `noteroot-static-v7-…` for the app itself). Exporting, importing or
 resetting preferences does not touch them; Settings → *Offline* → **Clear
 cache** empties the first.
 

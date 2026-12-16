@@ -23,7 +23,7 @@ Offline today is read-only (#118):
   thumbnails and the notebook list in the Cache Storage bucket
   `noteroot-offline-v1` (network first, cached copy only when the network
   fails, served with `X-Noteroot-Served-From: offline-cache`). Static assets
-  are precached in `noteroot-static-v6-<hash>`.
+  are precached in `noteroot-static-v7-<hash>`.
 - `web/lib/notes-api.js` `request()` is the mutation chokepoint: every
   non-GET call made while `isOnline()` is false throws `OfflineError`
   (`OFFLINE_WRITE_MESSAGE`, `web/lib/offline.js`) before reaching the network.
@@ -362,7 +362,7 @@ decision**.
 
 ### Service worker upgrade safety (#160) — implemented
 
-Decisions as built (static cache `noteroot-static-v6-<hash>`):
+Decisions as built (static cache `noteroot-static-v7-<hash>`):
 
 - `web/lib/offline-store.js` (dynamically imported) and the new
   `web/lib/sw-update.js` are in `STATIC_ASSETS`; `sw.test.js` checks that
@@ -401,6 +401,46 @@ Original plan:
   `skipWaiting()`, which this changes). The database schema is versioned; a
   page loaded from old assets against a newer schema prompts for a reload
   instead of writing.
+
+### Offline note updates (#151) — implemented
+
+Decisions as built (`web/lib/offline-writes.js`, `notes-api.js`, `app.js`):
+
+- `saveNote` queues only an update (no `createOnly`, no `force`, not opted out
+  with `queueOffline: false`, which `ensureFrontmatter`'s background header fix
+  uses): when `isOnline()` is false nothing is sent, and when a request fails
+  with a network `TypeError` although the app believed it was online the same
+  path is taken. The result is `{queued: true, path, sha: null}`; the editor
+  keeps its `baseSha`, shows "Saved on this device, will sync when online" and
+  treats it as neither failure nor conflict. 4xx, 5xx and 412 are never queued.
+- Coalescing lives in `queueUpdate`: a pending `update` op of the note keeps its
+  `baseSha` and only the dirty copy changes; an in-flight op is not edited.
+- Reads prefer the dirty copy (`getSource`, `openNote`). **Read view choice:**
+  the app has no client-side markdown renderer (the server renders), so a note
+  with an unsynced edit is shown as source in a preformatted view under the
+  banner "Showing your unsynced edit"; the formatted view returns once the edit
+  has synced.
+- An online save of a note that has queued updates supersedes them (the queued
+  update would only conflict with what the server holds now); the copy becomes
+  clean at the new sha. "Reload (lose mine)" discards the local edit.
+- Protection: `assertOfflineEligible` runs before queueing. A notebook must also
+  be *known plain*: an online check (`verifyNotebook`: notebook list lock state
+  plus `encryptionStatus`) leaves a marker of notebook slugs in localStorage;
+  an unknown notebook fails closed for offline writes. This reconciles
+  "memory-only exclusion list" with "rebuild before the first offline write
+  after a reload": the list is rebuilt from the cached notebook list (locks),
+  and the marker only ever says "this notebook was found unprotected", never
+  which things are protected. Exclusions are shared between tabs over a
+  `BroadcastChannel` (`lib/exclusion-sync.js`), in memory only.
+- Fetched notes are kept as clean copies through `storeFetchedNote` when the
+  user opens them (bounded to opened notes); it never overwrites a dirty copy.
+- The store opens lazily after the notebook list is known, with the crash-pad
+  import enabled; the import skips drafts of notebooks that are excluded or not
+  known plain (`accept` option), which stay in localStorage.
+- Edit is no longer gated offline for eligible notes; new, today's note, split
+  edit, rename, move and delete stay gated until #152.
+- Static cache is now `noteroot-static-v7-<hash>`; `offline-writes.js` and
+  `exclusion-sync.js` are in `STATIC_ASSETS`.
 
 ## Consequences
 
@@ -450,7 +490,7 @@ Original plan:
 | --- | --- |
 | #149 | this ADR |
 | #150 | Data model: stores, schema versioning, quota, crash pad import. Implemented in `web/lib/offline-store.js` (data layer only; no network, no UI, nothing calls it yet). v1 creates no `baseContent` field (provisional #175) and `meta` holds only `schemaVersion`; the sealing codec is the identity until #158 |
-| #151 | Decision 2 (chokepoint queues instead of `OfflineError`), coalescing |
+| #151 | Decision 2 (chokepoint queues instead of `OfflineError`), coalescing. **Implemented**, see "Offline note updates (#151)" below |
 | #152 | Data model: identity (`tempId` to ULID), structural operations, folding and ordering rules |
 | #153 | Sync engine rules; Tab safety |
 | #154 | Conflict handling (conflict copy, resolution UI, `conflicts` store; provisional per #175) |

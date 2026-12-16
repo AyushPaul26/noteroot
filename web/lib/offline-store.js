@@ -151,6 +151,7 @@ export async function openOfflineStore({
   now = () => Date.now(),
   newId = randomId,
   storage,
+  accept,
   log = defaultLog(),
 } = {}) {
   if (!indexedDB) throw new OfflineStoreUnavailableError('no_indexeddb');
@@ -159,7 +160,7 @@ export async function openOfflineStore({
   const store = makeStore({ db, codec, now, newId, log });
   const pads = storage === undefined ? defaultStorage() : storage;
   try {
-    if (pads) await store.importCrashPad(pads);
+    if (pads) await store.importCrashPad(pads, { accept });
   } catch (e) {
     store.close();
     throw e;
@@ -331,6 +332,12 @@ function makeStore({ db, codec, now, newId, log }) {
     return { seq, opId: rec.opId };
   }
 
+  /** Every dirty note copy of every notebook, decoded (unsynced work, #151). */
+  async function listDirty() {
+    const raw = await run(['notes'], 'readonly', ({ notes }) => req(notes.index('dirty').getAll(1)));
+    return Promise.all(raw.map(decodeNote));
+  }
+
   /** Pending operations in enqueue order. */
   async function listOutbox() {
     const raw = await run(['outbox'], 'readonly', ({ outbox }) => req(outbox.getAll()));
@@ -377,10 +384,11 @@ function makeStore({ db, codec, now, newId, log }) {
   /**
    * Move crash-pad drafts (localStorage `nr.pad.<slug>.<path>`) into the
    * store as dirty local copies. A key is removed only after the copy is
-   * read back equal. A draft whose note already has a dirty local copy, and
-   * an unreadable draft, are left where they are.
+   * read back equal. A draft whose note already has a dirty local copy, an
+   * unreadable draft and one `accept(slug, path)` refuses (a locked or
+   * encrypted notebook, #158) are left where they are.
    */
-  async function importCrashPad(pads) {
+  async function importCrashPad(pads, { accept } = {}) {
     const out = { imported: 0, skipped: 0 };
     for (const d of listDrafts(pads)) {
       let pad;
@@ -389,7 +397,7 @@ function makeStore({ db, codec, now, newId, log }) {
       } catch {
         pad = null;
       }
-      if (!pad || typeof pad.content !== 'string' || !d.path) {
+      if (!pad || typeof pad.content !== 'string' || !d.path || (accept && !accept(d.slug, d.path))) {
         out.skipped++;
         continue;
       }
@@ -462,7 +470,7 @@ function makeStore({ db, codec, now, newId, log }) {
   }
 
   return {
-    getNote: findNote, listNotes, putNote, removeNote,
+    getNote: findNote, listNotes, listDirty, putNote, removeNote,
     enqueue, listOutbox, updateOp, completeOp,
     importCrashPad, schemaVersion, countUnsynced, clear,
     close: () => db.close(),

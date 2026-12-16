@@ -52,25 +52,50 @@ export function isDeniedResponse(r) {
   return r?.status === 423 || r?.headers?.get?.(NO_OFFLINE_HEADER) === NO_OFFLINE_VALUE;
 }
 
+const changeListeners = new Set();
+const announce = (change) => { for (const cb of changeListeners) cb(change); };
+
+/**
+ * Be told when the list changes: `{type: 'exclude' | 'release', slug, path,
+ * reason}` or `{type: 'reset'}`. Used to keep other tabs in step (#151);
+ * the list itself stays memory-only. Returns an unsubscribe function.
+ */
+export function onExclusionChange(cb) {
+  changeListeners.add(cb);
+  return () => changeListeners.delete(cb);
+}
+
+/** The current list as `[{slug, path, reasons}]`, for a tab that just opened. */
+export function listExclusions() {
+  return [...excluded].map(([k, reasons]) => {
+    const i = k.indexOf('\n');
+    return { slug: k.slice(0, i), path: k.slice(i + 1), reasons: [...reasons] };
+  });
+}
+
 /** Exclude `path` ('' is the whole notebook) and everything under it. */
 export function excludeScope(slug, path = '', reason = 'response') {
   const k = keyOf(slug, path);
   if (!excluded.has(k)) excluded.set(k, new Set());
-  excluded.get(k).add(reason);
+  const reasons = excluded.get(k);
+  if (reasons.has(reason)) return;
+  reasons.add(reason);
+  announce({ type: 'exclude', slug, path, reason });
 }
 
 /** Drop one reason for a scope; the scope stays excluded while others remain. */
 export function releaseScope(slug, path = '', reason = 'response') {
   const k = keyOf(slug, path);
   const reasons = excluded.get(k);
-  if (!reasons) return;
-  reasons.delete(reason);
+  if (!reasons?.delete(reason)) return;
   if (!reasons.size) excluded.delete(k);
+  announce({ type: 'release', slug, path, reason });
 }
 
 /** Forget every exclusion (sign-out, tests). */
 export function resetExclusions() {
   excluded.clear();
+  announce({ type: 'reset' });
 }
 
 const within = (p, dir) => dir === '' || p === dir || p.startsWith(`${dir}/`);
@@ -128,6 +153,8 @@ export async function storeFetchedNote(store, slug, path, response, fields) {
     return false;
   }
   if (!response.ok || !isOfflineEligible(slug, path)) return false;
+  // Unsynced work is never overwritten by a fetched server copy (#151).
+  if ((await store.getNote(slug, path))?.dirty) return false;
   await store.putNote(slug, path, { ...fields, dirty: false });
   return true;
 }

@@ -10,6 +10,7 @@
 
 import { isOnline, syncOnlineFromResponse, OfflineError, purgeOfflineNotebook, cacheIfUncontrolled } from './offline.js';
 import { observeResponse } from './offline-policy.js';
+import { queueUpdate, isNetworkError, getLocalDraft, settleOnlineSave, mayHaveLocalDraft } from './offline-writes.js';
 
 const enc = encodeURIComponent;
 
@@ -191,7 +192,11 @@ export async function getRaw(slug, path, f = globalThis.fetch) {
  * (Last-Modified in ms, null if absent)}. Guard writes derived from
  * `text` with this `sha`, never with one read separately.
  */
-export async function getSource(slug, path, f = globalThis.fetch) {
+export async function getSource(slug, path, f = globalThis.fetch, { preferLocal = true } = {}) {
+  // An unsynced local edit is the newest text there is (#151): `sha` is the
+  // version it started from, so writes derived from it stay guarded.
+  const local = preferLocal && mayHaveLocalDraft(slug, path) ? await getLocalDraft(slug, path) : null;
+  if (local) return { text: local.content, sha: local.baseSha, modified: local.updatedAt, local: true };
   const url = `/n/${enc(slug)}/raw?path=${enc(path)}`;
   const r = await f(url);
   syncOnlineFromResponse(r);
@@ -208,14 +213,48 @@ export async function getSource(slug, path, f = globalThis.fetch) {
  * Save a note's source: {path, id, sha, mtime}. `baseSha` refuses to
  * overwrite a change made elsewhere (412), `createOnly` refuses an
  * existing path (412), `force` overwrites regardless.
+ *
+ * An update (neither `createOnly` nor `force`) that cannot reach the
+ * server, because the app is offline (nothing is sent) or the request
+ * failed with a network error, is kept on this device and queued instead
+ * (#151): the result is then `{queued: true, path, sha: null}` and the
+ * caller keeps its `baseSha`. A refusal by the server (4xx, 5xx, 412) is
+ * never queued, and an excluded notebook is refused with an explanation.
+ * `queueOffline: false` opts a background write out of queueing: it then
+ * fails offline like any other mutation.
  */
-export function saveNote(slug, path, content, { baseSha = null, createOnly = false, force = false } = {}, f) {
+export function saveNote(slug, path, content, { baseSha = null, createOnly = false, force = false, queueOffline = true } = {}, f) {
   const headers = { ...MARKDOWN_TYPE };
   if (baseSha) headers['If-Match'] = `"${baseSha}"`;
   else if (createOnly) headers['If-None-Match'] = '*';
   const q = force ? '&force=1' : '';
-  return request('PUT', `/n/${enc(slug)}/note?path=${enc(path)}${q}`, { body: content, headers }, f);
+  const queueable = !createOnly && !force && queueOffline;
+  if (queueable && !isOnline()) return queueUpdate(slug, path, content, baseSha);
+  const sent = request('PUT', `/n/${enc(slug)}/note?path=${enc(path)}${q}`, { body: content, headers }, f);
+  // Plain chaining (no async wrapper): the online path adds as few turns
+  // of the event loop as possible, and a new note has nothing to reconcile.
+  if (createOnly) return sent;
+  return sent.then(
+    (res) => (mayHaveLocalDraft(slug, path) ? reconcile(slug, path, content, res) : res),
+    (e) => {
+      if (queueable && isNetworkError(e)) return queueUpdate(slug, path, content, baseSha);
+      throw e;
+    },
+  );
 }
+
+// An online save supersedes an unsynced local edit of the same note; a
+// failure here must not fail the save that went through.
+async function reconcile(slug, path, content, res) {
+  try {
+    await settleOnlineSave(slug, path, content, res?.sha);
+  } catch (e) {
+    console.warn('[notes-api] a queued edit could not be reconciled with the saved note', e?.name);
+  }
+  return res;
+}
+
+export { getLocalDraft, discardLocalDraft, mayHaveLocalDraft } from './offline-writes.js';
 
 /** Create a note; fails with 412 when the path already exists. */
 export function createNote(slug, path, content, f) {

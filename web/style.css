@@ -726,6 +726,8 @@ article .wikilink.dead { color: var(--muted); text-decoration: underline dotted;
 .savestate[data-state="ok"] { color: var(--ok); }
 .savestate[data-state="error"] { color: var(--danger); }
 .savestate[data-state="dirty"] { color: var(--warn); }
+.savestate[data-state="queued"] { color: var(--warn); }
+.local-source { white-space: pre-wrap; overflow-wrap: anywhere; }
 /* --- plain-text editor line-number gutter --------------------------------- */
 .editor-wrap {
   position: relative; flex: 1; min-height: 0; display: flex;

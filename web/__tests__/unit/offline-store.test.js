@@ -281,11 +281,38 @@ describe('crash pad import', () => {
     expect(await s.listNotes('work')).toHaveLength(1);
   });
 
+  test('an accept filter keeps refused drafts in place and counts them as skipped', async () => {
+    const storage = memStorage({
+      'nr.pad.work.a.md': pad({ content: 'ok' }),
+      'nr.pad.locked.b.md': pad({ content: 'protected' }),
+    });
+    const accept = jest.fn((slug) => slug === 'work');
+    const s = await open({ storage, accept });
+    expect(accept).toHaveBeenCalledWith('locked', 'b.md');
+    expect((await s.getNote('work', 'a.md')).content).toBe('ok');
+    expect(await s.getNote('locked', 'b.md')).toBeNull();
+    expect(storage.has('nr.pad.locked.b.md')).toBe(true);
+    expect(storage.has('nr.pad.work.a.md')).toBe(false);
+  });
+
   test('the default storage is localStorage', async () => {
     localStorage.setItem('nr.pad.work.ls.md', pad({ content: 'from ls' }));
     const s = await openOfflineStore({ indexedDB: idb, log: quiet, newId: () => `i${++counter}` });
     expect((await s.getNote('work', 'ls.md')).content).toBe('from ls');
     expect(localStorage.getItem('nr.pad.work.ls.md')).toBeNull();
+  });
+});
+
+describe('listing dirty copies (#151)', () => {
+  test('returns the unsynced copies of every notebook and no clean ones', async () => {
+    const s = await open();
+    await s.putNote('work', 'a.md', { content: 'a', dirty: true });
+    await s.putNote('home', 'b.md', { content: 'b', dirty: true });
+    await s.putNote('work', 'clean.md', { content: 'c' });
+    const dirty = await s.listDirty();
+    expect(dirty.map((n) => [n.slug, n.path, n.content]).sort()).toEqual([['home', 'b.md', 'b'], ['work', 'a.md', 'a']]);
+    await s.putNote('work', 'a.md', { dirty: false });
+    expect((await s.listDirty()).map((n) => n.path)).toEqual(['b.md']);
   });
 });
 

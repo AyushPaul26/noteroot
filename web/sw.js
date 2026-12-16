@@ -22,7 +22,7 @@ const PLUGIN_ASSETS = [
 
 // The plugin version is a hash of the plugin files: a changed plugin file gets a new
 // cache name, and the old one is deleted on activate (#180).
-const STATIC_CACHE = `noteroot-static-v6-${PLUGIN_VERSION}`;
+const STATIC_CACHE = `noteroot-static-v7-${PLUGIN_VERSION}`;
 const OFFLINE_CACHE = "noteroot-offline-v1";
 // app.js is loaded as `<script type="module">`: the browser must fetch
 // its entire static `import` graph before any of it can run, so every
@@ -66,7 +66,9 @@ const STATIC_ASSETS = [
   "/lib/notes-api.js",
   "/lib/offline-policy.js",
   "/lib/offline-store.js",
+  "/lib/offline-writes.js",
   "/lib/offline.js",
+  "/lib/exclusion-sync.js",
   "/lib/panels.js",
   "/lib/paste.js",
   "/lib/plugin-registry.js",

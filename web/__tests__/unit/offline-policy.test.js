@@ -7,7 +7,7 @@ import { openOfflineStore } from '../../lib/offline-store.js';
 import {
   isDeniedResponse, excludeScope, releaseScope, resetExclusions, isOfflineEligible, assertOfflineEligible,
   observeResponse, storeFetchedNote, unsyncedIn, unsyncedAll, describeUnsynced, confirmDiscard,
-  clearScope, clearAll, OfflineExcludedError, EXCLUDED_WRITE_MESSAGE,
+  clearScope, clearAll, OfflineExcludedError, EXCLUDED_WRITE_MESSAGE, onExclusionChange, listExclusions,
 } from '../../lib/offline-policy.js';
 
 const quiet = { debug() {}, warn() {} };
@@ -208,4 +208,45 @@ describe('clearing', () => {
     await clearAll(null);
     await clearScope(null, 'work');
   });
+});
+
+describe('exclusion changes (#151)', () => {
+  test('listeners hear new reasons, releases and resets, but not repeats', () => {
+    const seen = [];
+    const off = onExclusionChange((c) => seen.push(c));
+    excludeScope('work', 'a', 'lock');
+    excludeScope('work', 'a', 'lock');
+    excludeScope('work', 'a', 'response');
+    releaseScope('work', 'a', 'lock');
+    releaseScope('work', 'a', 'lock');
+    releaseScope('work', 'zzz', 'lock');
+    releaseScope('work', 'a', 'response');
+    resetExclusions();
+    expect(seen).toEqual([
+      { type: 'exclude', slug: 'work', path: 'a', reason: 'lock' },
+      { type: 'exclude', slug: 'work', path: 'a', reason: 'response' },
+      { type: 'release', slug: 'work', path: 'a', reason: 'lock' },
+      { type: 'release', slug: 'work', path: 'a', reason: 'response' },
+      { type: 'reset' },
+    ]);
+    off();
+    excludeScope('work', 'b', 'lock');
+    expect(seen).toHaveLength(5);
+  });
+
+  test('the list can be read back, per scope with its reasons', () => {
+    excludeScope('work', '', 'lock');
+    excludeScope('work', 'dir/x', 'response');
+    excludeScope('work', 'dir/x', 'lock');
+    expect(listExclusions()).toEqual([
+      { slug: 'work', path: '', reasons: ['lock'] },
+      { slug: 'work', path: 'dir/x', reasons: ['response', 'lock'] },
+    ]);
+  });
+});
+
+test('a fetched copy never replaces unsynced work', async () => {
+  await store.putNote('work', 'a.md', { content: 'mine', dirty: true });
+  expect(await storeFetchedNote(store, 'work', 'a.md', res(200), { content: 'server' })).toBe(false);
+  expect((await store.getNote('work', 'a.md')).content).toBe('mine');
 });

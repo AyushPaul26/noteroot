@@ -85,7 +85,12 @@ import { describeEncryption, describeJob, applyKeysWarning, describeEstimate, is
 import { isOnline, setOnline, onOfflineChange, whenOnline, OFFLINE_WRITE_MESSAGE, OFFLINE_CACHE_NAME, cachedNoteTimestamps, offlineCacheSize, startHeartbeat, precacheNotes } from '/lib/offline.js';
 import {
   excludeScope, releaseScope, resetExclusions, confirmDiscard, unsyncedIn, unsyncedAll, clearScope, clearAll,
+  isOfflineEligible, EXCLUDED_WRITE_MESSAGE,
 } from '/lib/offline-policy.js';
+import {
+  configureOfflineWrites, isVerifiedPlain, verifyNotebook, offlineEditBlock, rememberFetched, forgetPlain,
+} from '/lib/offline-writes.js';
+import { startExclusionSync } from '/lib/exclusion-sync.js';
 import { fetchIntegrationStatus, resetIntegrationStatus, probeIntegration, isIntegrationUsable, integrationHealth, logIntegrationBlocked, karakeepArchive, slinkUpload, isHttpUrl } from '/lib/services.js';
 import {
   isTextFile, IMPORT_ACCEPT, classifyImport, describeImportFiles, looksLikeNoterootExport, archiveEntries, describeArchiveImport,
@@ -185,18 +190,37 @@ refreshAccount().then((s) => {
 });
 
 // The local note store and outbox (#150) hold this browser's own copy of
-// notes (#158). Opened only when something has to be checked or cleared,
-// and without the crash-pad import (that belongs to the editing path).
+// notes (#158) and the edits made offline (#151). Opened lazily, but only
+// once the notebook list has told which notebooks are locked: opening it
+// imports the localStorage crash-pad drafts (#151), and a draft of a
+// locked, encrypted or never-checked notebook must stay where it is.
 let localStorePromise = null;
+let exclusionsKnown = () => {};
+const exclusionsReady = new Promise((resolve) => { exclusionsKnown = resolve; });
 function localStore() {
-  localStorePromise ??= import('/lib/offline-store.js')
-    .then((m) => m.tryOpenOfflineStore({ storage: null, log: { debug() {}, warn: (...a) => console.info('[offline-store]', ...a) } }))
+  localStorePromise ??= exclusionsReady
+    .then(() => import('/lib/offline-store.js'))
+    .then((m) => m.tryOpenOfflineStore({
+      accept: (s, p) => isOfflineEligible(s, p) && isVerifiedPlain(s),
+      log: { debug() {}, warn: (...a) => console.info('[offline-store]', ...a) },
+    }))
     .catch((e) => {
       console.warn("[offline] local store could not be opened", e);
       return null;
     });
   return localStorePromise;
 }
+
+// Offline note updates (#151): notes-api.js queues a save that cannot reach
+// the server through this wiring. Every tab shares what it learns about
+// locked and encrypted notebooks (memory only, never written to storage).
+configureOfflineWrites({
+  getStore: localStore,
+  storage: (() => { try { return window.localStorage; } catch { return null; } })(),
+  fetchEncryptionStatus: (s) => notesApi.encryptionStatus(s),
+  log: { debug: () => {}, warn: (...a) => console.info('[offline-writes]', ...a) },
+});
+startExclusionSync();
 
 // Ask before local data with unsynced changes is dropped; true to go ahead.
 // A store that cannot be read never blocks the action it guards.
@@ -217,6 +241,9 @@ async function confirmLocalDiscard(scopeSlug, path, action) {
 
 // Remove the local copies of a scope (null slug: everything).
 async function dropLocalCopies(scopeSlug, path = "") {
+  // The "checked, not protected" marker goes with the copies (#158): after a
+  // lock, encryption, delete or sign-out it must be proven again online.
+  forgetPlain(scopeSlug);
   try {
     const store = await localStore();
     if (scopeSlug === null) await clearAll(store);
@@ -1944,11 +1971,21 @@ async function openNote(path, btn) {
   setStatus("Read", { text: null });
   revealPath(path);
   try {
-    const [n, src] = await Promise.all([
-      notesApi.getNote(slug, path),
-      notesApi.getSource(slug, path),
-    ]);
+    // An edit made offline and not yet synced is the newest text there is:
+    // show it, not the server's or the cached copy (#151).
+    // The server reads start at once; a local draft, when there is one, wins.
+    const fetched = Promise.all([notesApi.getNote(slug, path), notesApi.getSource(slug, path, undefined, { preferLocal: false })]);
+    fetched.catch(() => {}); // handled below, or deliberately ignored when a draft wins
+    const draft = notesApi.mayHaveLocalDraft(slug, path) ? await notesApi.getLocalDraft(slug, path) : null;
     if (seq !== openSeq) return;
+    if (draft) {
+      showLocalDraft(path, draft);
+      return;
+    }
+    const [n, src] = await fetched;
+    if (seq !== openSeq) return;
+    // Keep what was read as a clean local copy so it can be edited offline.
+    rememberFetched(slug, path, src.text, src.sha).catch((e) => console.warn("[offline] could not keep a local copy", e?.name));
     lastNote = { path, sha: src.sha, id: n.id || "", title: n.title || path, ready: Promise.resolve() };
     document.title = (n.title || path) + " — noteroot";
     renderRead(n);
@@ -1959,6 +1996,7 @@ async function openNote(path, btn) {
     // Reading the note just (re-)cached it for offline use (sw.js);
     // refresh the tree's cache-status dots to reflect that (#119).
     refreshNoteCacheStatus();
+    applyOfflineUI();
   } catch (e) {
     if (seq !== openSeq) return;
     lastNote = null;
@@ -1984,6 +2022,30 @@ async function openNote(path, btn) {
     }));
     setView("empty");
   }
+}
+
+/**
+ * The read view of a note with an unsynced local edit (#151). There is no
+ * client-side markdown renderer (the server renders), so the text is shown
+ * as source in a labelled preformatted view; the formatted view returns
+ * once the edit has synced.
+ */
+function showLocalDraft(path, draft) {
+  const fm = readFrontmatter(draft.content);
+  const n = {
+    path,
+    id: fm.id || "",
+    title: fm.title || baseName(path),
+    html: `<pre class="local-source">${esc(draft.content)}</pre>`,
+    unsynced: true,
+  };
+  lastNote = { path, sha: draft.baseSha, id: n.id, title: n.title, ready: Promise.resolve() };
+  document.title = n.title + " — noteroot";
+  renderRead(n);
+  setView("read");
+  if (isPhone()) setDrawer(false);
+  setStatus("Read", { text: draft.content });
+  applyOfflineUI();
 }
 
 /**
@@ -2073,6 +2135,7 @@ function tagChips(tags) {
 
 function renderRead(n) {
   const parts = [];
+  if (n.unsynced) parts.push(`<div class="warn" id="unsynced-banner" role="status">Showing your unsynced edit. It is saved on this device and will sync when you are back online; the formatted view returns after that.</div>`);
   if (n.frontmatterError) parts.push(`<div class="warn">frontmatter: ${esc(n.frontmatterError)}</div>`);
   if (n.renderError) parts.push(`<div class="warn">render: ${esc(n.renderError)}</div>`);
   parts.push(rewriteImageThumbs(n.html || "", slug, { maxWidth: 800, maxHeight: 600 }));
@@ -2108,7 +2171,8 @@ function activateTaskCheckboxes(container, n) {
         const { text, sha } = await notesApi.getSource(slug, n.path);
         const updated = toggleNthCheckbox(text, idx, checked);
         if (updated === text) return;
-        await notesApi.saveNote(slug, n.path, updated, { baseSha: sha });
+        const saved = await notesApi.saveNote(slug, n.path, updated, { baseSha: sha });
+        if (saved.queued) toast(SAVED_OFFLINE_TEXT + ".");
         // Refresh the read pane silently (don't re-render scrolling position)
         const fresh = await notesApi.getNote(slug, n.path);
         if (fresh) {
@@ -2270,6 +2334,7 @@ function formatFrontmatterValue(v) {
  */
 async function ensureFrontmatter(path, rendered, src, seq) {
   if (readPad(path)) return;
+  if (!isOnline()) return; // a background header fix is never queued for later
   const fm = readFrontmatter(src.text);
   const sp = splitFrontmatter(src.text);
   const body = sp.ok ? sp.body : src.text;
@@ -2293,7 +2358,8 @@ async function ensureFrontmatter(path, rendered, src, seq) {
     content = sp2.ok ? `${sp2.head}${sp2.block}${sp2.close}${bodyWithH1}` : bodyWithH1;
   }
   try {
-    const res = await notesApi.saveNote(slug, path, content, { baseSha: src.sha });
+    // A header fix nobody asked for is never queued for later (#151).
+    const res = await notesApi.saveNote(slug, path, content, { baseSha: src.sha, queueOffline: false });
     if (seq !== openSeq || !lastNote || lastNote.path !== path) return;
     lastNote.sha = res.sha || src.sha;
     lastNote.id = res.id || norm.id;
@@ -3021,8 +3087,15 @@ async function boot() {
   loadSidebarHidden(); // not awaited: never delay the first notebook load
   storageStatus.refresh(); // not awaited either
   fetchVersion(); // not awaited: never delay the first notebook load
-  const { notebooks } = await api("/api/v1/notebooks");
-  for (const n of notebooks) if (n.locked) excludeScope(n.slug, "", "lock");
+  let notebooks;
+  try {
+    ({ notebooks } = await api("/api/v1/notebooks"));
+    // Every locked notebook, not only the open one (the list is cached by
+    // the service worker, so this also works after an offline reload).
+    for (const n of notebooks) if (n.locked) excludeScope(n.slug, "", "lock");
+  } finally {
+    exclusionsKnown(); // the local store may open now (crash-pad import)
+  }
   fillNotebookOptions(notebooks);
   $("notebooks").onchange = () => onNotebookSelect($("notebooks").value);
   if (!notebooks.length) {
@@ -3086,6 +3159,7 @@ async function onNotebookSelect(value) {
 
 async function refreshNotebookList(selectSlug) {
   const { notebooks } = await api("/api/v1/notebooks");
+  for (const n of notebooks) if (n.locked) excludeScope(n.slug, "", "lock");
   fillNotebookOptions(notebooks);
   const target = selectSlug
     || (notebooks.some((n) => n.slug === slug) ? slug : notebooks[0]?.slug);
@@ -3126,6 +3200,9 @@ async function loadTree(s) {
   cancelCacheJob(); // a running cache-all belongs to the notebook being left
   slug = s;
   setLastNotebook(s); // #115: reopen this notebook on the next visit
+  // Learn (and remember) that this notebook is neither locked nor encrypted,
+  // so edits made later without a connection may be kept (#151). Not awaited.
+  if (isOnline()) verifyNotebook(s);
   current = null;
   lastNote = null;
   sessionUnlocked.clear();
@@ -3492,7 +3569,7 @@ function releaseLock(path, keepalive) {
 
 async function openEditor() {
   if (!lastNote || editing) return;
-  if (!isOnline()) { toast(OFFLINE_WRITE_MESSAGE, true); return; }
+  if (!isOnline() && !offlineEditAllowed(lastNote.path)) return;
   if (lastNote.ready) await lastNote.ready; // let an on-open header fix land first
   const path = lastNote.path;
   if (current !== path) return;
@@ -4074,6 +4151,18 @@ async function saveNoteContent(content, manual, checkRename = manual) {
   try {
     const res = await notesApi.saveNote(slug, ed.path, sent, { baseSha: ed.baseSha });
     if (editing !== ed) return true;
+    if (res.queued) {
+      // Kept on this device and queued (#151): not a failure and not a
+      // conflict. baseSha stays what the edit started from, so the queued
+      // update and any further offline save keep guarding the same version.
+      ed.lastSaved = sent;
+      ed.dirty = false;
+      clearPad(ed.path);
+      setSaveState(SAVED_OFFLINE_TEXT, "queued");
+      updateEditorStatus();
+      if (renamePath) toast("Saved on this device. Rename the file once you are back online.");
+      return true;
+    }
     ed.baseSha = res.sha;
     ed.noteId = res.id || norm.id || ed.noteId;
     ed.lastSaved = sent;
@@ -4135,8 +4224,9 @@ function conflictBanner(mine) {
     const ed = editing;
     if (!ed) return;
     try {
-      const src = await notesApi.getSource(slug, ed.path);
+      const src = await notesApi.getSource(slug, ed.path, undefined, { preferLocal: false });
       if (editing !== ed) return;
+      await notesApi.discardLocalDraft(slug, ed.path);
       ed.baseSha = src.sha;
       ed.lastSaved = src.text;
       const meta = readFrontmatter(src.text);
@@ -5432,9 +5522,10 @@ async function actionSetSourceUrl(node) {
   if (next === currentUrl) return;
   await guarded(async () => {
     const content = next ? setFrontmatterField(src.text, "url", next) : removeFrontmatterField(src.text, "url");
-    await notesApi.saveNote(slug, node.path, content, { baseSha: src.sha });
+    const saved = await notesApi.saveNote(slug, node.path, content, { baseSha: src.sha });
     if (current === node.path) await openNote(node.path, null);
-    toast(next ? "Source URL set." : "Source URL removed.");
+    if (saved.queued) toast(`${next ? "Source URL set" : "Source URL removed"}. ${SAVED_OFFLINE_TEXT}.`);
+    else toast(next ? "Source URL set." : "Source URL removed.");
   });
 }
 
@@ -8953,7 +9044,20 @@ if ("serviceWorker" in navigator) {
 // which is the real guarantee — this list is just the small set of
 // "start something new" controls worth disabling proactively so an
 // attempt doesn't have to fail first to tell the user why.
-const OFFLINE_GATED_IDS = ["editbtn", "new-note", "new-note-named", "new-more", "todays-note", "split-edit"];
+//
+// Editing an existing note is no longer gated (#151): it stays available
+// offline for notes that may be kept on this device (offlineEditAllowed);
+// creating, renaming, moving and deleting stay gated until #152.
+const OFFLINE_GATED_IDS = ["new-note", "new-note-named", "new-more", "todays-note", "split-edit"];
+const SAVED_OFFLINE_TEXT = "Saved on this device, will sync when online";
+
+// Whether `path` may be edited without a connection; when not, say why.
+function offlineEditAllowed(path) {
+  const why = offlineEditBlock(slug, path);
+  if (!why) return true;
+  toast(why === "excluded" ? EXCLUDED_WRITE_MESSAGE : OFFLINE_WRITE_MESSAGE, true);
+  return false;
+}
 
 function updateNetStatus() {
   const el = $("netstatus");
@@ -8961,7 +9065,7 @@ function updateNetStatus() {
   const online = isOnline();
   el.hidden = online;
   el.dataset.state = online ? "online" : "offline";
-  el.textContent = online ? "" : "Offline — read-only";
+  el.textContent = online ? "" : "Offline — edits are saved on this device";
   el.title = online ? "" : OFFLINE_WRITE_MESSAGE;
 }
 
@@ -8984,6 +9088,9 @@ function applyOfflineUI() {
     const el = $(id);
     if (el) el.disabled = offline;
   }
+  // Edit stays on for a note that may be kept offline; off for the rest.
+  const edit = $("editbtn");
+  if (edit) edit.disabled = offline && (!slug || !current || offlineEditBlock(slug, current) !== null);
   updateNetStatus();
   updateOnlineDot();
 }

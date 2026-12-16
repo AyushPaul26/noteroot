@@ -14,7 +14,10 @@ import {
   getSidebarHidden, putSidebarHidden,
 } from '../../lib/notes-api.js';
 import { setOnline, isOnline, OFFLINE_CACHE_NAME } from '../../lib/offline.js';
-import { resetExclusions, isOfflineEligible } from '../../lib/offline-policy.js';
+import { resetExclusions, isOfflineEligible, excludeScope } from '../../lib/offline-policy.js';
+import { IDBFactory } from 'fake-indexeddb';
+import { openOfflineStore } from '../../lib/offline-store.js';
+import { configureOfflineWrites, PLAIN_MARKER_KEY } from '../../lib/offline-writes.js';
 
 afterEach(() => setOnline(true));
 
@@ -268,6 +271,149 @@ describe('saveNote guards', () => {
     await saveNote('nb', 'a.md', 'x', { force: true, createOnly: true }, f);
     expect(f.calls[0].url).toBe('/n/nb/note?path=a.md&force=1');
     expect(f.calls[0].init.headers['If-None-Match']).toBe('*');
+  });
+});
+
+describe('saveNote offline (#151)', () => {
+  let store;
+  let storage;
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+  beforeEach(async () => {
+    resetExclusions();
+    const m = new Map([[PLAIN_MARKER_KEY, JSON.stringify(['nb'])]]);
+    storage = { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, v), removeItem: (k) => m.delete(k) };
+    store = await openOfflineStore({ indexedDB: new IDBFactory(), storage: null, log: { debug() {}, warn() {} } });
+    configureOfflineWrites({
+      getStore: async () => store, storage, fetchEncryptionStatus: async () => ({ enabled: false }),
+      log: { debug() {}, warn() {} },
+    });
+  });
+  afterEach(() => {
+    configureOfflineWrites(null);
+    store.close();
+    warn.mockClear();
+  });
+
+  test('offline: nothing is sent, the edit is kept locally and queued with its base sha', async () => {
+    setOnline(false);
+    const f = mockFetch([]);
+    const res = await saveNote('nb', 'a.md', 'edited', { baseSha: 'sha0' }, f);
+    expect(res).toEqual({ queued: true, path: 'a.md', sha: null });
+    expect(f).not.toHaveBeenCalled();
+    expect((await store.listOutbox())[0]).toMatchObject({ type: 'update', path: 'a.md', baseSha: 'sha0' });
+    expect((await store.getNote('nb', 'a.md')).content).toBe('edited');
+  });
+
+  test('offline saves coalesce into one update with the original base sha', async () => {
+    setOnline(false);
+    await saveNote('nb', 'a.md', 'one', { baseSha: 'sha0' });
+    await saveNote('nb', 'a.md', 'two', { baseSha: 'sha0' });
+    const ops = await store.listOutbox();
+    expect(ops).toHaveLength(1);
+    expect(ops[0].baseSha).toBe('sha0');
+    expect((await store.getNote('nb', 'a.md')).content).toBe('two');
+  });
+
+  test('a network error on an online-believed save queues it instead of losing it', async () => {
+    const f = mockFetch([{ throwError: new TypeError('Failed to fetch') }]);
+    const res = await saveNote('nb', 'a.md', 'edited', { baseSha: 'sha0' }, f);
+    expect(res.queued).toBe(true);
+    expect(f.calls[0].init.headers['If-Match']).toBe('"sha0"');
+    expect(isOnline()).toBe(true);
+    expect(await store.listOutbox()).toHaveLength(1);
+  });
+
+  test.each([[412, { currentSha: 'x' }], [500, {}], [403, {}], [404, {}]])('a %i answer is the server\'s refusal and is never queued', async (status, body) => {
+    const f = mockFetch([{ status, body }]);
+    await expect(saveNote('nb', 'a.md', 'x', { baseSha: 's' }, f)).rejects.toMatchObject({ status });
+    expect(await store.listOutbox()).toEqual([]);
+  });
+
+  test('online behaviour is unchanged: headers, result and the 412 currentSha', async () => {
+    const ok = mockFetch([{ status: 200, body: { path: 'a.md', sha: 'n1' } }]);
+    expect(await saveNote('nb', 'a.md', 'x', { baseSha: 'old' }, ok)).toEqual({ path: 'a.md', sha: 'n1' });
+    expect(ok.calls[0].init).toEqual({
+      method: 'PUT', body: 'x',
+      headers: { Accept: 'application/json', 'Content-Type': 'text/markdown; charset=utf-8', 'If-Match': '"old"' },
+    });
+    const bad = mockFetch([{ status: 412, body: { error: 'changed', currentSha: 'cur' } }]);
+    await expect(saveNote('nb', 'a.md', 'x', { baseSha: 'old' }, bad)).rejects.toMatchObject({ status: 412, currentSha: 'cur' });
+  });
+
+  test('createOnly and force are never queued: offline they fail as before, a network error propagates', async () => {
+    setOnline(false);
+    await expect(saveNote('nb', 'new.md', 'x', { createOnly: true })).rejects.toMatchObject({ offline: true });
+    await expect(saveNote('nb', 'a.md', 'x', { baseSha: 's', force: true })).rejects.toMatchObject({ offline: true });
+    setOnline(true);
+    const f = mockFetch([{ throwError: new TypeError('Failed to fetch') }]);
+    await expect(saveNote('nb', 'new.md', 'x', { createOnly: true }, f)).rejects.toBeInstanceOf(TypeError);
+    expect(await store.listOutbox()).toEqual([]);
+  });
+
+  test('an excluded notebook is refused with the explanation, offline and on a network error', async () => {
+    excludeScope('nb', '', 'encryption');
+    setOnline(false);
+    await expect(saveNote('nb', 'a.md', 'x', { baseSha: 's' })).rejects.toMatchObject({ excluded: true });
+    setOnline(true);
+    const f = mockFetch([{ throwError: new TypeError('Failed to fetch') }]);
+    await expect(saveNote('nb', 'a.md', 'x', { baseSha: 's' }, f)).rejects.toMatchObject({ excluded: true });
+    expect(await store.listOutbox()).toEqual([]);
+  });
+
+  test('a background write can opt out of queueing', async () => {
+    setOnline(false);
+    await expect(saveNote('nb', 'a.md', 'x', { baseSha: 's', queueOffline: false })).rejects.toMatchObject({ offline: true });
+    setOnline(true);
+    const f = mockFetch([{ throwError: new TypeError('Failed to fetch') }]);
+    await expect(saveNote('nb', 'a.md', 'x', { baseSha: 's', queueOffline: false }, f)).rejects.toBeInstanceOf(TypeError);
+    expect(await store.listOutbox()).toEqual([]);
+  });
+
+  test('other mutations still refuse offline', async () => {
+    setOnline(false);
+    await expect(createFolder('nb', 'f')).rejects.toMatchObject({ offline: true });
+    await expect(setTrashRetention('nb', 3)).rejects.toMatchObject({ offline: true });
+  });
+
+  test('an online save supersedes a queued edit of the same note', async () => {
+    setOnline(false);
+    await saveNote('nb', 'a.md', 'offline', { baseSha: 'sha0' });
+    setOnline(true);
+    const f = mockFetch([{ status: 200, body: { sha: 'sha1' } }]);
+    await saveNote('nb', 'a.md', 'online', { baseSha: 'sha0' }, f);
+    expect(await store.listOutbox()).toEqual([]);
+    expect(await store.getNote('nb', 'a.md')).toMatchObject({ content: 'online', baseSha: 'sha1', dirty: false });
+  });
+
+  test('a failure while reconciling does not fail an online save that went through', async () => {
+    setOnline(false);
+    await saveNote('nb', 'a.md', 'offline', { baseSha: 'sha0' });
+    setOnline(true);
+    jest.spyOn(store, 'listOutbox').mockRejectedValueOnce(Object.assign(new Error('x'), { name: 'Boom' }));
+    const f = mockFetch([{ status: 200, body: { sha: 'sha1' } }]);
+    expect(await saveNote('nb', 'a.md', 'online', { baseSha: 'sha0' }, f)).toEqual({ sha: 'sha1' });
+    expect(warn).toHaveBeenCalledWith('[notes-api] a queued edit could not be reconciled with the saved note', 'Boom');
+  });
+
+  test('getSource prefers the unsynced local edit and keeps the sha it started from', async () => {
+    setOnline(false);
+    await saveNote('nb', 'a.md', 'mine', { baseSha: 'sha0' });
+    setOnline(true);
+    const f = jest.fn();
+    expect(await getSource('nb', 'a.md', f)).toEqual({ text: 'mine', sha: 'sha0', modified: expect.any(Number), local: true });
+    expect(f).not.toHaveBeenCalled();
+    expect(await getRaw('nb', 'a.md', f)).toBe('mine');
+  });
+
+  test('getSource can be told to read the server (the "reload, lose mine" path)', async () => {
+    setOnline(false);
+    await saveNote('nb', 'a.md', 'mine', { baseSha: 'sha0' });
+    setOnline(true);
+    const f = jest.fn(async () => ({
+      ok: true, status: 200, headers: { get: (k) => (k === 'ETag' ? '"srv"' : '') }, text: async () => 'server', clone() { return this; },
+    }));
+    expect(await getSource('nb', 'a.md', f, { preferLocal: false })).toMatchObject({ text: 'server', sha: 'srv' });
   });
 });
 
