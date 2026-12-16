@@ -19,6 +19,11 @@ export const pomodoroPlugin = {
   id: "pomodoro",
   name: "Pomodoro timer",
   description: "A floating Pomodoro timer; phase lengths and sound/flash notifications are configurable (⚙) and remembered.",
+  kind: "ui",
+  contributes: {
+    topbarItem: { id: "pomodoro", elementId: "pomo-toggle", label: "Pomodoro", icon: "🍅" },
+    floatingWidget: { id: "pomodoro" },
+  },
 
   init(_slug) {
     return mountPomodoro();

@@ -140,7 +140,7 @@ A single-user, self-hosted notebook built around a few uncompromising ideas:
 
 ### Plugins and integrations
 
-**Plugins** are internal extensions of the app, geared toward the front end; they may or may not use an integration. **Integrations** are connections with external services, configured on the server. Today's plugins are the browser-side front-end plugins and the server-side (Lua) plugins; the core UI (status bar, sidebar sections, note panel) is not a plugin; "widget" is not a separate concept (Calendar and Pomodoro are plugins that show a floating widget). A planned follow-up will unify the front-end plugin contract and migrate the front-end plugins onto it. Details: [Plugins vs integrations](docs/architecture.md#plugins-vs-integrations), [UI guide](docs/ui-guide.md#plugins).
+**Plugins** are internal extensions of the app, geared toward the front end; they may or may not use an integration. **Integrations** are connections with external services, configured on the server. Today's plugins are the browser-side front-end plugins and the server-side (Lua) plugins; the core UI (status bar, sidebar sections, note panel) is not a plugin; "widget" is not a separate concept (Calendar and Pomodoro are plugins that show a floating widget). Front-end plugins follow one manifest contract and register into a registry (`web/lib/plugin-registry.js`, [ADR 0010](docs/adr/0010-plugins-vs-integrations.md)); moving them to `web/plugins/<id>/` is planned. Details: [Plugins vs integrations](docs/architecture.md#plugins-vs-integrations), [UI guide](docs/ui-guide.md#plugins).
 
 - **Front-end plugins** (browser-side; optional extensions shipped with noteroot, not part of the core): enable/disable per notebook from Settings → Extensions → Plugins; three first-party plugins:
   - **HTML renderer** — `\`\`\`html` fenced blocks render as sandboxed `<iframe>` previews with a source/rendered toggle
@@ -518,7 +518,7 @@ Plugins and integrations are different things ([glossary](docs/architecture.md#p
 | Can touch UI | Yes (it is UI) | Yes, status panels | No |
 | Identity | None needed (runs as the signed-in user) | Declared permissions | Scoped API token / HMAC secret |
 
-A planned follow-up will unify the front-end plugin contract and migrate the front-end plugins onto it.
+Front-end plugins follow one manifest contract and register into a registry (`web/lib/plugin-registry.js`, [ADR 0010](docs/adr/0010-plugins-vs-integrations.md)); moving them to `web/plugins/<id>/` is planned.
 
 **Server-side (Lua) plugins** live in `.notebook/plugins/<dir>/` with a `plugin.toml` manifest (name, version, entry, permissions) and a `plugin.lua` entry point — both git-friendly, neither containing a secret. Capabilities (`note:read`/`write`, `kv`, `ui.set_panel`, `fm.parse`/`build`) are permission-checked at call time with the same `resource:action[:qualifier]` grammar as API tokens; plugins are **read-only by default** and grouped by risk at approval. Commands are human-triggered over `POST /n/{slug}/plugins/{name}/commands/{command}`; hooks subscribe to the notebook's event bus (coalesced, actor-suppressed, depth-limited); panels land in platform.db and render in the UI's status strip. Everything runs async with a timeout and a circuit breaker, so no plugin can block a save. `POST /n/{slug}/plugins/reload` picks up an edited directory without a restart.
 
@@ -538,7 +538,7 @@ Stages 0–8 are the app. Stage 9 is a menu, not a queue.
 - **6** — transforms: image resize, video posters
 - **7** — object storage with presigned upload and authenticated reads
 - **8** — dedup, rename/move, quota, backups, import/export (restore drills: manual in #264, scheduled in #266)
-- **9** — plugins and integrations ✓ shipped: server-side (Lua) plugins (sandbox, tokens, bus), webhook integrations, and front-end plugins. Unifying the front-end plugin contract is planned as GitHub issue #177 (milestone 0.4.0)
+- **9** — plugins and integrations ✓ shipped: server-side (Lua) plugins (sandbox, tokens, bus), webhook integrations, and front-end plugins. The front-end plugin contract and registry are in (#179, umbrella #177, milestone 0.4.0); the plugin directory layout, precache and Settings rows follow (#180-#182)
 - **Encryption at rest** (#93) — phases 1 and 2 ✓ shipped: per-notebook, opt-in, notes/trash/local attachments, git history archived encrypted, in-memory search index, encrypted transform cache and backups, opaque names on disk (#192, including converting older encrypted notebooks on request, #218), offline `noteroot decrypt`. Open: S3 blobs, password change and key rotation
 
 ### Deferred

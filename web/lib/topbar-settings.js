@@ -1,8 +1,6 @@
 // Settings > Top bar (#82, #167): show, hide and reorder the top bar items.
 import { TOPBAR_ITEMS, getTopbarLayout, setTopbarLayout, resetTopbarLayout } from '/lib/prefs.js';
 
-const ITEMS = new Map(TOPBAR_ITEMS.map((i) => [i.id, i]));
-
 function button(cls, text, label) {
   const b = document.createElement('button');
   b.type = 'button';
@@ -23,6 +21,7 @@ function button(cls, text, label) {
  * on a focused row.
  */
 export function renderTopbarSettings(container, { isAvailable = () => true } = {}) {
+  const ITEMS = new Map(TOPBAR_ITEMS.map((i) => [i.id, i]));
   const layout = getTopbarLayout();
   const visible = layout.order.filter((id) => isAvailable(ITEMS.get(id)));
   // Put a new order of the listed rows back into the full order, leaving

@@ -10,12 +10,27 @@ import {
 } from '/lib/vim-mode.js';
 import { fetchPanels, renderPanelChips } from '/lib/panels.js';
 import { decidePaste, getHtml, getPlainText } from '/lib/paste.js';
-import { getUiPluginEnabled, setUiPluginEnabled, syncUiPlugins, destroyAllUiPlugins } from '/lib/ui-plugins.js';
+import { getUiPluginEnabled, setUiPluginEnabled, syncUiPlugins, destroyAllUiPlugins, stopUiPlugin } from '/lib/ui-plugins.js';
+import { createRegistry } from '/lib/plugin-registry.js';
 import { htmlRendererPlugin } from '/lib/plugins/html-renderer.js';
 import { calendarPlugin } from '/lib/plugins/calendar.js';
 import { pomodoroPlugin } from '/lib/plugins/pomodoro.js';
 
-const UI_PLUGIN_REGISTRY = [htmlRendererPlugin, calendarPlugin, pomodoroPlugin];
+// Front-end plugins register through the contract (#179); their top bar items
+// join the top bar registry while they are registered.
+const pluginRegistry = createRegistry({
+  topbar: { add: addTopbarItem, remove: removeTopbarItem },
+  onChange: (e) => {
+    if (e.type !== "unregister") return;
+    stopUiPlugin(e.id);
+    // its top bar item and Settings rows go with it
+    applyTopbarLayout(getTopbarLayout());
+    const tb = $("topbar-settings");
+    if (tb) renderTopbarSettings(tb, { isAvailable: topbarItemAvailable });
+    renderPluginsSection();
+  },
+});
+for (const p of [htmlRendererPlugin, calendarPlugin, pomodoroPlugin]) pluginRegistry.register(p);
 import { describeStatus, humanSize } from '/lib/stats.js';
 function shouldUseVim() {
   return shouldUseVimCore({ checkCompatibility: () => checkBrowserCompatibility() });
@@ -98,7 +113,7 @@ import {
   getKeybindings, setKeybinding, resetKeybindings, DEFAULT_KEYBINDINGS,
   KEYBINDING_LABELS, matchesBinding,
   SIDEBAR_SECTIONS, getSidebarSectionOrder, setSidebarSectionOrder, getSidebarHidden, setSidebarHidden,
-  getLastNotebook, setLastNotebook, getTopbarLayout,
+  getLastNotebook, setLastNotebook, getTopbarLayout, addTopbarItem, removeTopbarItem,
 } from '/lib/prefs.js';
 
 const $ = (id) => document.getElementById(id);
@@ -1680,14 +1695,15 @@ async function refreshTree() {
 // are mounted by the plugins, so the saved layout, the Settings > Top bar
 // list all depend on what is running (#168).
 async function syncPlugins(s) {
-  await syncUiPlugins(s, UI_PLUGIN_REGISTRY);
+  await syncUiPlugins(s, pluginRegistry.list());
   applyTopbarLayout(getTopbarLayout());
   const tb = $("topbar-settings");
   if (tb) renderTopbarSettings(tb, { isAvailable: topbarItemAvailable });
 }
 
 function topbarItemAvailable(item) {
-  return !item.plugin || Boolean(slug && getUiPluginEnabled(slug, item.plugin));
+  const owner = pluginRegistry.pluginForTopbarItem(item.id);
+  return !owner || Boolean(slug && getUiPluginEnabled(slug, owner.id));
 }
 
 $("morebtn")?.addEventListener("click", (e) => {
@@ -7973,7 +7989,7 @@ function renderPluginsSection() {
 
   // Front-end plugins
   uiList.replaceChildren();
-  for (const plugin of UI_PLUGIN_REGISTRY) {
+  for (const plugin of pluginRegistry.list()) {
     const row = document.createElement("div");
     row.className = "plugin-row";
 
@@ -8282,7 +8298,7 @@ boot()
   });
 
 // Expose a couple of helpers for debugging in the console.
-window.nr = { openNote, openEditor, current: () => current };
+window.nr = { openNote, openEditor, current: () => current, unregisterPlugin: (id) => pluginRegistry.unregister(id) };
 
 // --- Attachments manager (dedicated window) ---
 

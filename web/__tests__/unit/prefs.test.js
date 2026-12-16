@@ -12,7 +12,7 @@ import {
   getTrashCollapsed, setTrashCollapsed, getTrashSort, setTrashSort,
   getBookmarks, addBookmark, removeBookmark, toggleBookmark,
   SIDEBAR_SECTIONS, getSidebarSectionOrder, setSidebarSectionOrder,
-  TOPBAR_ITEMS, getTopbarLayout, setTopbarLayout, resetTopbarLayout,
+  TOPBAR_ITEMS, addTopbarItem, removeTopbarItem, getTopbarLayout, setTopbarLayout, resetTopbarLayout,
   getLastNotebook, setLastNotebook,
   DEFAULT_KEYBINDINGS, KEYBINDING_LABELS, getKeybindings, setKeybinding,
   resetKeybindings, matchesBinding,
@@ -704,6 +704,9 @@ describe('keybindings', () => {
 });
 
 describe('top bar layout (#82, #165, #172)', () => {
+  // the plugin registry adds these two in the app (#179)
+  addTopbarItem({ id: 'calendar', elementId: 'cal-toggle', label: 'Calendar', icon: '📅' });
+  addTopbarItem({ id: 'pomodoro', elementId: 'pomo-toggle', label: 'Pomodoro', icon: '🍅' });
   const DEFAULT_IDS = TOPBAR_ITEMS.map((i) => i.id);
   beforeEach(() => window.localStorage.clear());
 
@@ -713,7 +716,7 @@ describe('top bar layout (#82, #165, #172)', () => {
     for (const i of TOPBAR_ITEMS) {
       expect(i.id && i.label && i.icon && i.elementId).toBeTruthy();
     }
-    expect(TOPBAR_ITEMS.filter((i) => i.plugin).map((i) => i.plugin)).toEqual(['calendar', 'pomodoro']);
+    expect(TOPBAR_ITEMS.some((i) => 'plugin' in i)).toBe(false);
   });
 
   test('defaults to registry order with nothing hidden', () => {
@@ -787,5 +790,46 @@ describe('switch-focus keybinding (#10)', () => {
     expect(getKeybindings()['switch-focus']).toMatchObject({ key: 'b', ctrl: true, shift: true });
     resetKeybindings('switch-focus');
     expect(getKeybindings()['switch-focus'].key).toBe('Tab');
+  });
+});
+
+describe('live top bar registry (#179)', () => {
+  beforeEach(() => window.localStorage.clear());
+
+  test('an id that is taken is refused and changes nothing', () => {
+    const n = TOPBAR_ITEMS.length;
+    expect(addTopbarItem({ id: 'theme', elementId: 'x', label: 'X', icon: 'x' })).toBe(false);
+    expect(TOPBAR_ITEMS).toHaveLength(n);
+  });
+
+  test('removing an item keeps the saved order of the others', () => {
+    addTopbarItem({ id: 'tmp', elementId: 'tmp-btn', label: 'Tmp', icon: 't' });
+    setTopbarLayout({ order: ['help', 'tmp', 'theme', 'calendar', 'pomodoro'], hidden: ['theme'] });
+    removeTopbarItem('tmp');
+    removeTopbarItem('tmp'); // a second removal is not an error
+    expect(getTopbarLayout()).toEqual({ order: ['help', 'theme', 'calendar', 'pomodoro'], hidden: ['theme'] });
+  });
+});
+
+describe('saved layout of an unregistered plugin (#179)', () => {
+  beforeEach(() => window.localStorage.clear());
+  afterEach(() => removeTopbarItem('tmp'));
+
+  test('a write while it is unregistered keeps its position and hidden state', () => {
+    addTopbarItem({ id: 'tmp', elementId: 'tmp-btn', label: 'Tmp', icon: 't' });
+    setTopbarLayout({ order: ['theme', 'tmp', 'help', 'calendar', 'pomodoro'], hidden: ['tmp'] });
+    removeTopbarItem('tmp');
+    expect(getTopbarLayout()).toEqual({ order: ['theme', 'help', 'calendar', 'pomodoro'], hidden: [] });
+    setTopbarLayout({ order: ['help', 'theme', 'calendar', 'pomodoro'], hidden: ['help'] });
+    addTopbarItem({ id: 'tmp', elementId: 'tmp-btn', label: 'Tmp', icon: 't' });
+    expect(getTopbarLayout()).toEqual({ order: ['help', 'theme', 'tmp', 'calendar', 'pomodoro'], hidden: ['help', 'tmp'] });
+  });
+
+  test('corrupt stored layouts and a missing storage do not break a write', () => {
+    window.localStorage.setItem('nr.topbarLayout', '{');
+    expect(() => setTopbarLayout({ order: ['help'], hidden: [] })).not.toThrow();
+    window.localStorage.setItem('nr.topbarLayout', '"x"');
+    expect(setTopbarLayout({ order: ['help'], hidden: [] }).order).toContain('help');
+    expect(setTopbarLayout({ order: ['help'], hidden: [] }, null).order).toContain('help');
   });
 });

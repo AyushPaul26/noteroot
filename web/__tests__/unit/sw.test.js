@@ -127,7 +127,7 @@ describe('install and activate', () => {
   });
 
   test('activate removes old static caches but keeps the current and offline ones', async () => {
-    const store = new Map([['noteroot-static-v1', new Map()], ['noteroot-static-v3', new Map()], ['noteroot-offline-v1', new Map()], ['other', new Map()]]);
+    const store = new Map([['noteroot-static-v1', new Map()], ['noteroot-static-v4', new Map()], ['noteroot-offline-v1', new Map()], ['other', new Map()]]);
     const sw = loadSw({ cacheStore: store });
     let waited;
     sw.listeners.activate({ waitUntil: (p) => { waited = p; } });
@@ -138,7 +138,7 @@ describe('install and activate', () => {
 });
 
 describe('fetch', () => {
-  const warm = () => new Map([['noteroot-static-v3', new Map([['/', new Response('shell')], ['/app.js', new Response('app')]])]]);
+  const warm = () => new Map([['noteroot-static-v4', new Map([['/', new Response('shell')], ['/app.js', new Response('app')]])]]);
 
   test('ignores mutations and other origins', () => {
     const sw = loadSw();

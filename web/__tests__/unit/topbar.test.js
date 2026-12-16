@@ -1,6 +1,10 @@
 import { jest } from '@jest/globals';
 import { applyTopbarLayout, TOPBAR_HIDDEN_CLASS } from '../../lib/topbar.js';
-import { TOPBAR_ITEMS } from '../../lib/prefs.js';
+import { TOPBAR_ITEMS, addTopbarItem } from '../../lib/prefs.js';
+
+// the plugin registry adds these two in the app (#179)
+addTopbarItem({ id: 'calendar', elementId: 'cal-toggle', label: 'Calendar', icon: '📅' });
+addTopbarItem({ id: 'pomodoro', elementId: 'pomo-toggle', label: 'Pomodoro', icon: '🍅' });
 
 const DEFAULT_IDS = TOPBAR_ITEMS.map((i) => i.id);
 

@@ -528,7 +528,7 @@ is held to 100 % Jest coverage:
 | `lib/tree.js` | counts per folder, tree status text, path validation (`cleanRelPath`, `resolveChild`) |
 | `lib/tree-view.js` | collapsible tree renderer: icons, colors, `[n]` badges, row actions, drag-and-drop note → folder; `renderTree` takes an opt-in `ctx.cacheTimestamps` map (#119) that, when given, adds a fresh/stale/uncached offline-cache dot to each note row — omitted entirely otherwise, so existing callers are unaffected |
 | `lib/scratchpad.js` | pure helpers for the scratchpad (#22): `SCRATCH_PATH` (`.scratchpad`, the local crash-pad key, never a valid note path), the `# ` starter text, first-H1 title, word count and the save-as name/body/frontmatter-title handling. The browser-only session itself (no file, commit, tree entry, autosave or edit lock) is wired in `app.js` (`actionNewScratch`, `flushScratch`, `saveScratch`) |
-| `lib/prefs.js` | browser-local theme, tree placement, collapsed state, and the top bar layout (`TOPBAR_ITEMS` registry of only the configurable items: theme, help, calendar, pomodoro; `getTopbarLayout`/`setTopbarLayout`/`resetTopbarLayout`, `nr.topbarLayout`, sanitized on read, ids of now-fixed items ignored; #165, #172); plugin items (calendar `#cal-toggle`, pomodoro `#pomo-toggle`) carry a `plugin` id (#168) |
+| `lib/prefs.js` | browser-local theme, tree placement, collapsed state, and the top bar layout (`TOPBAR_ITEMS` live array: core items theme and help, plus the items of registered plugins via `addTopbarItem`/`removeTopbarItem`; `getTopbarLayout`/`setTopbarLayout`/`resetTopbarLayout`, `nr.topbarLayout`, sanitized on read, ids of now-fixed items ignored; #165, #172); plugin items (calendar `#cal-toggle`, pomodoro `#pomo-toggle`) come from the plugin manifest through the registry, not from a `plugin` field (#168, #179) |
 | `lib/topbar-settings.js` | `renderTopbarSettings(container, {isAvailable})`: Settings → Top bar UI, a flat list of the configurable items only (visibility, up/down, drag-and-drop, Alt+Arrow reorder, reset); plugin items are listed only while `isAvailable` (unlisted items keep their saved position); persists via `prefs.js` and dispatches `nr:topbar-layout` (#167, #168, #172) |
 | `lib/topbar-menu.js` | phone-width (≤720px) ⋮ More button (`#morebtn`): all right-aligned icons (note options, note panel, theme, help, settings, plugin buttons) collapse into one dropdown listing the currently visible ones with icon + name; choosing one activates it; split pane is not offered (#172, replaces the Plugins-only `plugin-menu.js` of #168). `app.js` `syncPlugins()` starts/stops plugins, re-applies the layout and refreshes the Settings list and this menu |
 | `lib/topbar.js` | `applyTopbarLayout(layout, header)` reorders/hides registry items in `header.topbar` via the `topbar-hidden` class (`TOPBAR_HIDDEN_CLASS`); called from `app.js` at boot, after `syncPhoneLayout()` and on the `nr:topbar-layout` event (#166) |
@@ -541,7 +541,8 @@ is held to 100 % Jest coverage:
 | `lib/sheet-dock.js` | `createDock({root, views, label, onSelect})` (ADR 0011): the phone layout's bottom tab bar that shows one view of a sheet at a time. Appends a `tablist` of `.dock-tab` buttons (icon + label) to `root`; elements of inactive views get the `dock-off` class and `root.dataset.dockView` names the active view. `style.css` acts on `dock-off` and the bar only inside the ≤ 720 px media query, so on wide screens it is inert. A view is available when one of its `els` is not `hidden` and lacks `sidebar-section-off` (`always` keeps it available when empty); a `MutationObserver` keeps the tabs in step, the first available view takes over when the active one goes away, and the bar hides below two views. Arrow keys wrap, Home/End jump. Returns `{bar, refresh, select, active, destroy}`. `app.js` makes two docks (`dockBySheet`): sidebar (Notes, Daily, Tags, Collections, Trash) and note panel (Contents, Links, Tags, Info); on phones the four sidebar fold states are ignored (`isPhone()` in the `draw*Collapsed` functions). Listed in `sw.js` `STATIC_ASSETS` |
 | `lib/dialog.js` | promise-based form/confirm dialogs and context menu (no `window.prompt`); a menu item may be `disabled` |
 | `lib/daily-notes.js` | sidebar Daily Notes list renderer (#143): rows carry the same cache-status dot (`buildCacheDot` from `tree-view.js`) and a ⋯ button / right-click hook as tree notes; the menu itself is built by `app.js` |
-| `lib/ui-plugins.js` | front-end plugin registry: per-notebook localStorage enable state, `syncUiPlugins` / `destroyAllUiPlugins` lifecycle |
+| `lib/plugin-registry.js` | front-end plugin contract and registry (#179, [ADR 0010](adr/0010-plugins-vs-integrations.md)): `validateManifest(p)` (reason or null), `createRegistry({log, topbar: {add, remove}, onChange})` with `register` / `unregister` / `get` / `list` / `pluginForTopbarItem`; `kind` is `'ui'`, `contributes` only `topbarItem` / `panel` / `floatingWidget`, `capabilities.integration` a name only. A rejected manifest is logged with its reason and never stops other plugins; registering adds the plugin's top bar item to `prefs.js` `TOPBAR_ITEMS`, unregistering removes it. Listed in `sw.js` `STATIC_ASSETS` |
+| `lib/ui-plugins.js` | front-end plugin lifecycle: per-notebook localStorage enable state and per-user prefs, `syncUiPlugins` / `stopUiPlugin` (one plugin, on unregister) / `destroyAllUiPlugins`; the plugin list itself lives in `lib/plugin-registry.js` |
 | `lib/lua-plugins.js` | Settings → Plugins server-side (Lua) plugin list (#176): renders each plugin from the API's real fields with a badge — `loaded` (loaded), `error` (problem set, shown as `Error: <problem>`) or `disabled` (not loaded, no problem); a broken plugin without a name shows `(unnamed plugin)` |
 | `lib/plugins/html-renderer.js` | HTML renderer plugin: replaces ` ```html ` fenced blocks with sandboxed iframes on each `noteread` event |
 | `lib/plugins/calendar.js` | Calendar widget plugin: floating draggable monthly calendar toggled from the top bar |
@@ -727,12 +728,16 @@ switched off per notebook. Plugins are the optional extensions layered on top.
 "Widget" is not a third concept: Calendar and Pomodoro are plugins that happen
 to show a floating widget.
 
-Planned: a follow-up will unify the front-end plugin contract and migrate
-Calendar, Pomodoro and the HTML renderer onto it. Until then the front-end
-plugins below use their own small registry.
+Front-end plugins follow one contract (#179, [ADR 0010](adr/0010-plugins-vs-integrations.md)):
+a manifest `{id, name, description, kind: 'ui', contributes, capabilities?,
+init(slug), destroy?()}` validated by `lib/plugin-registry.js`. `contributes`
+allows only a top bar item, a panel or a floating widget; anything else (a
+sidebar section, a status-bar field) is rejected with a logged reason, and the
+other plugins still load. Moving the plugin files to `web/plugins/<id>/` is
+planned (#180, #181).
 
 **Front-end plugins** — the browser-side kind of plugin, separate from the server-side (Lua) layer. They are optional extensions enabled per notebook, not part of the core UI, and ship with noteroot today (first-party).
-Each plugin is a plain ES-module object `{id, name, description, init(slug), destroy()}`.
+Each plugin is a plain ES-module object carrying that manifest, `{id, name, description, kind, contributes, init(slug), destroy()}`.
 `lib/ui-plugins.js` keeps two kinds of `localStorage` state: enabled state per
 notebook (`noteroot_uiplugins_<slug>`) and plugin preferences per user
 (`noteroot_uipluginprefs`, one object keyed by plugin id), and `syncUiPlugins` /

@@ -58,3 +58,14 @@ describe('collapsed top bar menu (#82, #172)', () => {
     expect(collapsedMenuItems().find((i) => i.label.endsWith('Theme')).label).toBe('☀ Theme');
   });
 });
+
+describe('plugin items in the menu (#179)', () => {
+  test('a registered plugin item is offered once its button is visible', async () => {
+    const { addTopbarItem, removeTopbarItem } = await import('../../lib/prefs.js');
+    addTopbarItem({ id: 'zed', elementId: 'zed-btn', label: 'Zed', icon: 'Z' });
+    document.body.innerHTML = '<header class="topbar"><button id="zed-btn">Z</button></header>';
+    expect(collapsedEntries().map((e) => e.elementId)).toEqual(['zed-btn']);
+    removeTopbarItem('zed');
+    expect(collapsedEntries()).toEqual([]);
+  });
+});

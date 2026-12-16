@@ -570,19 +570,30 @@ export function setSidebarSectionOrder(order, storage = defaultStorage()) {
 // every other top bar control (sidebar toggle, status dot, name, notebook
 // picker and lock, search, note options, split, note panel, settings) is
 // fixed. `id` is the stable key stored in the layout; `elementId` is the
-// DOM node it controls. Plugin buttons carry `plugin` (its id): the plugin
-// mounts the button itself while it is enabled.
+// DOM node it controls. The array is live: front-end plugins add and remove
+// their top bar item through the plugin registry (#179), so it holds the core
+// items plus those of the plugins registered at the moment.
 export const TOPBAR_ITEMS = [
   { id: 'theme', elementId: 'themebtn', label: 'Theme', icon: '◐' },
   { id: 'help', elementId: 'helpbtn', label: 'Help', icon: '?' },
-  { id: 'calendar', elementId: 'cal-toggle', label: 'Calendar', icon: '📅', plugin: 'calendar' },
-  { id: 'pomodoro', elementId: 'pomo-toggle', label: 'Pomodoro', icon: '🍅', plugin: 'pomodoro' },
 ];
 
-const K_TOPBAR_LAYOUT = 'nr.topbarLayout';
-const TOPBAR_IDS = TOPBAR_ITEMS.map((i) => i.id);
+/** Add a top bar item; false (and no change) when its id is taken. */
+export function addTopbarItem({ id, elementId, label, icon }) {
+  if (TOPBAR_ITEMS.some((i) => i.id === id)) return false;
+  TOPBAR_ITEMS.push({ id, elementId, label, icon });
+  return true;
+}
 
+/** Remove a top bar item; saved layouts of the other items are untouched. */
+export function removeTopbarItem(id) {
+  const at = TOPBAR_ITEMS.findIndex((i) => i.id === id);
+  if (at !== -1) TOPBAR_ITEMS.splice(at, 1);
+}
+
+const K_TOPBAR_LAYOUT = 'nr.topbarLayout';
 function sanitizeTopbarLayout(raw) {
+  const TOPBAR_IDS = TOPBAR_ITEMS.map((i) => i.id);
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const seen = new Set();
   const order = [];
@@ -626,8 +637,40 @@ export function getTopbarLayout(storage = defaultStorage()) {
 /** Persist a top bar layout (sanitized first) and return what was stored. */
 export function setTopbarLayout(layout, storage = defaultStorage()) {
   const clean = sanitizeTopbarLayout(layout);
-  writeJSON(K_TOPBAR_LAYOUT, clean, storage);
+  writeJSON(K_TOPBAR_LAYOUT, withUnregistered(clean, storage), storage);
   return clean;
+}
+
+// A plugin that is not registered right now (#179) has no item to show, but
+// its saved position and hidden state must survive a write made meanwhile,
+// so they come back with the plugin. Unknown ids of the stored layout are
+// kept next to the item that preceded them.
+function withUnregistered(clean, storage) {
+  let prev = null;
+  try {
+    const v = storage?.getItem(K_TOPBAR_LAYOUT);
+    prev = v ? JSON.parse(v) : null;
+  } catch {
+    return clean;
+  }
+  if (!prev || typeof prev !== 'object') return clean;
+  const known = new Set(TOPBAR_ITEMS.map((i) => i.id));
+  const order = clean.order.slice();
+  const stored = Array.isArray(prev.order) ? prev.order.filter((id) => typeof id === 'string') : [];
+  stored.forEach((id, i) => {
+    if (known.has(id) || order.includes(id)) return;
+    let at = 0;
+    for (let j = i - 1; j >= 0; j--) {
+      const pos = order.indexOf(stored[j]);
+      if (pos !== -1) { at = pos + 1; break; }
+    }
+    order.splice(at, 0, id);
+  });
+  const hidden = clean.hidden.slice();
+  for (const id of Array.isArray(prev.hidden) ? prev.hidden : []) {
+    if (typeof id === 'string' && !known.has(id) && !hidden.includes(id)) hidden.push(id);
+  }
+  return { order, hidden };
 }
 
 /** Forget the saved layout, restoring the default order and visibility. */

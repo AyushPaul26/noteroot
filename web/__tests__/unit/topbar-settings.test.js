@@ -1,6 +1,9 @@
 import { jest } from '@jest/globals';
 import { renderTopbarSettings } from '../../lib/topbar-settings.js';
-import { TOPBAR_ITEMS, getTopbarLayout, setTopbarLayout } from '../../lib/prefs.js';
+import { TOPBAR_ITEMS, addTopbarItem, getTopbarLayout, setTopbarLayout } from '../../lib/prefs.js';
+
+addTopbarItem({ id: 'calendar', elementId: 'cal-toggle', label: 'Calendar', icon: '📅' });
+addTopbarItem({ id: 'pomodoro', elementId: 'pomo-toggle', label: 'Pomodoro', icon: '🍅' });
 
 const DEFAULT_IDS = TOPBAR_ITEMS.map((i) => i.id);
 
@@ -100,7 +103,7 @@ describe('renderTopbarSettings (#82, #167)', () => {
   });
 
   describe('plugin items (#168)', () => {
-    const only = (...ids) => (item) => !item.plugin || ids.includes(item.plugin);
+    const only = (...ids) => (item) => !['calendar', 'pomodoro'].includes(item.id) || ids.includes(item.id);
 
     test('a disabled plugin has no row, an enabled one does', () => {
       renderTopbarSettings(box, { isAvailable: only('calendar') });

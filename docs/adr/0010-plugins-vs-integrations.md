@@ -1,6 +1,7 @@
 # ADR 0010 — Plugins vs integrations, and the front-end plugin model
 
-**Status:** accepted (design; implementation in #179-#183). Decisions 1, 3, 4
+**Status:** accepted (design; implementation in #179-#183; the contract and
+registry of #179 are implemented). Decisions 1, 3, 4
 and 5 rest on the assumptions of #177 and await owner confirmation.
 **Date:** 2026-12
 **Issue:** #178. Umbrella: #177. Implementation: #179, #180, #181, #182,
@@ -23,14 +24,15 @@ What exists in the code:
 
 - **Front-end plugins** (#67): `calendar`, `pomodoro` and `html-renderer` in
   `web/lib/plugins/`. Each is a plain object `{id, name, description,
-  init(slug), destroy()}` (`web/lib/ui-plugins.js`). They are listed in the
-  hard-coded `UI_PLUGIN_REGISTRY` in `web/app.js`, enabled per notebook in
+  init(slug), destroy()}` (`web/lib/ui-plugins.js`). Before #179 they were
+  listed in a hard-coded `UI_PLUGIN_REGISTRY` in `web/app.js`; they now carry
+  manifests and register into the registry (see below). They are enabled per notebook in
   `localStorage` (`noteroot_uiplugins_<slug>`), with per-user preferences in
   `noteroot_uipluginprefs`. Each mounts its own DOM; Calendar and Pomodoro also
   have a top bar button (`#cal-toggle`, `#pomo-toggle`), the HTML renderer has
   none. #168 added a `plugin` field to
-  `TOPBAR_ITEMS` in `web/lib/prefs.js` so the top bar knows which entries
-  belong to a plugin. The service worker lists the three files by hand
+  `TOPBAR_ITEMS` in `web/lib/prefs.js` so the top bar knew which entries
+  belonged to a plugin; #179 removed it. The service worker lists the three files by hand
   (`web/sw.js`, `STATIC_ASSETS`).
 - **Server-side (Lua) plugins** (#68): `internal/plugins`. A directory
   `.notebook/plugins/<dir>/` with `plugin.toml` (`name`, `version`,
@@ -96,14 +98,23 @@ needs the Karakeep integration); an integration is never a plugin.
 
 ### Front-end plugin contract and registry (#179)
 
-Plugins register into a registry instead of the hard-coded array. The
-registry validates the manifest on registration. An invalid manifest is
-rejected, the reason is logged (no secrets), and other plugins still load.
-Unregistering a plugin removes its top bar item and its Settings row; other
-items keep their saved order. `UI_PLUGIN_REGISTRY` and the `plugin` field in
-`TOPBAR_ITEMS` are removed; plugin top bar items come from the contract, and
-the #168 behaviour is kept (registered only while enabled, hidden stays hidden,
-phone Plugins menu lists only enabled, non-hidden plugins).
+**Implemented in #179** (`web/lib/plugin-registry.js`). Plugins register into
+a registry instead of the hard-coded array: `createRegistry({log, topbar:
+{add, remove}, onChange})` returns `register`, `unregister`, `get`, `list` and
+`pluginForTopbarItem`; `validateManifest` returns the reason a manifest is
+invalid, or null. An invalid manifest is rejected, the reason is logged (plugin
+id and reason only, no secrets), and other plugins still load. A duplicate
+plugin id or top bar item id is rejected the same way. Unregistering a plugin
+removes its top bar item and its Settings row (`stopUiPlugin` in
+`web/lib/ui-plugins.js` stops it if running); other items keep their saved
+order. `UI_PLUGIN_REGISTRY` and the `plugin` field in `TOPBAR_ITEMS` are
+gone: `TOPBAR_ITEMS` in `web/lib/prefs.js` is a live array holding the core
+items (theme, help) plus the items of the plugins registered at the moment
+(`addTopbarItem` / `removeTopbarItem`), and plugin top bar items come from the
+contract. The #168 behaviour is kept (registered only while enabled, hidden
+stays hidden, phone Plugins menu lists only enabled, non-hidden plugins).
+Calendar, Pomodoro and the HTML renderer carry manifests; moving their files
+to `web/plugins/<id>/` is #180/#181.
 
 ### Plugins live in `web/plugins/<id>/` and are precached (#180)
 
@@ -145,15 +156,15 @@ question below, not a decision.
 |---|---|
 | `id` | Stable identifier; also the key under `noteroot_uiplugins_<slug>` and `noteroot_uipluginprefs`, and the directory name `web/plugins/<id>/` (mirrors the Lua rule that the manifest name matches its directory, `internal/plugins/manifest.go`) |
 | `name`, `description` | Shown in Settings |
-| `kind` | Plugin kind (values: open question) |
-| `contributes` | Only: top bar item, panel, floating widget. Anything else (sidebar section, status-bar field, ...) is rejected with a logged reason |
-| `capabilities` | Declared needs, including whether a server integration is needed (vocabulary: open question) |
+| `kind` | Decided in #179: `'ui'` is the only value. New kinds are added when a need appears |
+| `contributes` | Decided in #179: only `topbarItem {id, elementId, label, icon}`, `panel {id}`, `floatingWidget {id}`; required, may be empty. Anything else (sidebar section, status-bar field, ...) is rejected with a logged reason |
+| `capabilities` | Optional. Decided in #179: `{integration?: string}`, the name of the server integration the plugin needs, and nothing more. It is a name only: the host does not yet act on it (see open points) |
 
 ### Lifecycle
 
 - `init(slug)`: called when the plugin is enabled for the open notebook;
   returns a handle (today a handle with `destroy`, `ui-plugins.js`).
-- `destroy()`: called when it is disabled or the notebook is switched; the
+- `destroy()` (optional in the manifest): called when it is disabled or the notebook is switched; the
   plugin removes its DOM and listeners.
 - A preferences hook: preferences stay in `noteroot_uipluginprefs` (user
   level, follow the user across notebooks). Exact signature: open question.
@@ -251,14 +262,15 @@ by the owner, not assumed here.
   clarifications confirm the core UI exclusion and the wording; confirmation
   of the Lua naming, v1 scope, no route rename and milestone 0.4.0 is not
   recorded in the tickets.
-- Values and meaning of `kind`, and whether a manifest carries a `version`
-  (the Lua manifest does; #179 does not list it).
-- The capability vocabulary (names, and whether it reuses the
+- Whether a manifest carries a `version` (the Lua manifest does; #179 does not
+  list it), and any `kind` other than `'ui'`. (`kind='ui'` is decided in #179.)
+- Any capability beyond `integration` (names, and whether it reuses the
   `resource:action[:qualifier]` grammar of Lua permissions and API tokens),
-  and what the host does with a declared capability.
-- How the "needs a server integration" declaration is named and what happens
-  when that integration is not configured (plugin hidden, disabled with a
-  message, or loaded anyway).
+  and what the host does with a declared capability. `capabilities.integration`
+  is recorded as a name only; the host does not validate it against the
+  configured integrations.
+- What happens when the named integration is not configured (plugin hidden,
+  disabled with a message, or loaded anyway).
 - Enforcement of "no network or storage access beyond declared capabilities"
   in the page.
 - The signature of the preferences hook.

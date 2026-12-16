@@ -85,6 +85,19 @@ export async function syncUiPlugins(slug, registry) {
   }
 }
 
+/** Stop one running plugin (it was unregistered); false when it was not running. */
+export function stopUiPlugin(id) {
+  if (!_active.has(id)) return false;
+  try {
+    const handle = _active.get(id);
+    if (typeof handle?.destroy === "function") handle.destroy();
+  } catch (e) {
+    console.error(`[ui-plugin] ${id} destroy failed`, e);
+  }
+  _active.delete(id);
+  return true;
+}
+
 /** Destroy all active plugins (e.g. on notebook switch). */
 export function destroyAllUiPlugins() {
   for (const [id, handle] of _active) {

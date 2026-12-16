@@ -2474,3 +2474,22 @@ describe('edit toolbar Copy and Paste (#11)', () => {
     document.execCommand = exec;
   });
 });
+
+describe('unregistering a plugin at runtime (#179)', () => {
+  test('its button, top bar row and Settings row go, and it stops running', async () => {
+    $('settingsbtn').click();
+    const cb = qa('#ui-plugins-list .plugin-row')
+      .find((r) => r.textContent.toLowerCase().includes('calendar')).querySelector('input[type=checkbox]');
+    cb.checked = true;
+    cb.dispatchEvent(new Event('change'));
+    await until(() => $('cal-toggle'), 'calendar mounted');
+    await until(() => q('#topbar-settings .topbar-row[data-id="calendar"]'), 'top bar row');
+
+    expect(window.nr.unregisterPlugin('calendar')).toBe(true);
+    await until(() => !$('cal-toggle'), 'button removed');
+    expect(q('#topbar-settings .topbar-row[data-id="calendar"]')).toBeNull();
+    expect(qa('#ui-plugins-list .plugin-row').some((r) => r.textContent.toLowerCase().includes('calendar'))).toBe(false);
+    expect(window.nr.unregisterPlugin('calendar')).toBe(false);
+    $('settings-close').click();
+  });
+});

@@ -107,7 +107,7 @@ test('the manifest is served and valid, and the service worker controls the page
   }
   expect(await page.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true);
   // Everything precached at install is in the static cache.
-  const cached = await page.evaluate(async () => (await (await caches.open('noteroot-static-v3')).keys()).map((r) => new URL(r.url).pathname));
+  const cached = await page.evaluate(async () => (await (await caches.open('noteroot-static-v4')).keys()).map((r) => new URL(r.url).pathname));
   expect(cached).toEqual(expect.arrayContaining(['/', '/app.js', '/manifest.json', '/icons/icon-192.png', '/icons/apple-touch-icon.png', '/lib/install.js']));
 });
 

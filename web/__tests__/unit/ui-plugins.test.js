@@ -5,6 +5,7 @@ import {
   getUiPluginPrefs,
   setUiPluginPrefs,
   syncUiPlugins,
+  stopUiPlugin,
   destroyAllUiPlugins,
 } from '../../lib/ui-plugins.js';
 
@@ -162,5 +163,37 @@ describe('syncUiPlugins', () => {
     expect(destroy).toHaveBeenCalledTimes(1);
     destroyAllUiPlugins();
     expect(destroy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('stopUiPlugin (#179)', () => {
+  const run = async (plugin) => {
+    setUiPluginEnabled('notes', plugin.id, true);
+    await syncUiPlugins('notes', [plugin]);
+  };
+
+  test('destroys a running plugin once and reports it', async () => {
+    const destroy = jest.fn();
+    await run({ id: 'p1', init: () => ({ destroy }) });
+    expect(stopUiPlugin('p1')).toBe(true);
+    expect(destroy).toHaveBeenCalledTimes(1);
+    expect(stopUiPlugin('p1')).toBe(false);
+  });
+
+  test('a plugin that is not running is a no-op', () => {
+    expect(stopUiPlugin('never-started')).toBe(false);
+  });
+
+  test('a destroy that throws is logged and the plugin is still stopped', async () => {
+    const err = jest.spyOn(console, 'error').mockImplementation(() => {});
+    await run({ id: 'p2', init: () => ({ destroy() { throw new Error('boom'); } }) });
+    expect(stopUiPlugin('p2')).toBe(true);
+    expect(err).toHaveBeenCalled();
+    expect(stopUiPlugin('p2')).toBe(false);
+  });
+
+  test('a handle without destroy is simply dropped', async () => {
+    await run({ id: 'p3', init: () => undefined });
+    expect(stopUiPlugin('p3')).toBe(true);
   });
 });
