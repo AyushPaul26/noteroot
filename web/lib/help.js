@@ -80,6 +80,15 @@ export const HELP_SECTIONS = [
     ],
   },
   {
+    id: 'extensions',
+    title: 'Plugins & integrations',
+    items: [
+      '**Plugins** extend noteroot itself. **Front-end plugins** (Calendar, Pomodoro and the HTML renderer) run in your browser: switch them on or off for each notebook in **Settings → Plugins**. **Server-side (Lua) plugins** run in the server and are set up by whoever runs it.',
+      '**Integrations** are connections to other services, such as Karakeep, Slink, S3 or webhooks. They are set up on the server and shown in **Settings → Integrations**. An integration is not a plugin.',
+      'A plugin may need an integration to work. Turning a plugin on or off never changes an integration.',
+    ],
+  },
+  {
     id: 'layout',
     title: 'Layout & privacy',
     items: [

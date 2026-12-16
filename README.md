@@ -140,7 +140,7 @@ A single-user, self-hosted notebook built around a few uncompromising ideas:
 
 ### Plugins and integrations
 
-**Plugins** are internal extensions of the app, geared toward the front end; they may or may not use an integration. **Integrations** are connections with external services, configured on the server. Today's plugins are the browser-side front-end plugins and the server-side (Lua) plugins; the core UI (status bar, sidebar sections, note panel) is not a plugin; "widget" is not a separate concept (Calendar and Pomodoro are plugins that show a floating widget). Front-end plugins follow one manifest contract and register into a registry (`web/lib/plugin-registry.js`, [ADR 0010](docs/adr/0010-plugins-vs-integrations.md)); their code lives in `web/plugins/<id>/plugin.js` and the service worker's plugin precache list is generated (`make plugins`). Details: [Plugins vs integrations](docs/architecture.md#plugins-vs-integrations), [UI guide](docs/ui-guide.md#plugins).
+**Plugins** are internal extensions of the app, geared toward the front end; they may or may not use an integration. **Integrations** are connections with external services, configured on the server. Today's plugins are the browser-side front-end plugins and the server-side (Lua) plugins; the core UI (status bar, sidebar sections, note panel) is not a plugin; "widget" is not a separate concept (Calendar and Pomodoro are plugins that show a floating widget). Front-end plugins follow one manifest contract and register into a registry (`web/lib/plugin-registry.js`, [ADR 0010](docs/adr/0010-plugins-vs-integrations.md)); their code lives in `web/plugins/<id>/plugin.js` and the service worker's plugin precache list is generated (`make plugins`). Server-side (Lua) plugins stay in the notebook (`.notebook/plugins/`) and are listed in Settings → Plugins under their own subheading. Details: [Plugins vs integrations](docs/architecture.md#plugins-vs-integrations), [UI guide](docs/ui-guide.md#plugins); to write one, see [Writing a front-end plugin](docs/writing-a-plugin.md).
 
 - **Front-end plugins** (browser-side; optional extensions shipped with noteroot, not part of the core): enable/disable per notebook from Settings → Extensions → Plugins; three first-party plugins:
   - **HTML renderer** — `\`\`\`html` fenced blocks render as sandboxed `<iframe>` previews with a source/rendered toggle
@@ -151,7 +151,7 @@ A single-user, self-hosted notebook built around a few uncompromising ideas:
 - **Integrations** (external services; server-configured via environment variables, `.notebook/integrations/` and `.notebook/hooks/` TOML files, secrets in platform.db; Karakeep, Slink and S3 are shown under Settings → Integrations, a configured one gets a Checking…/Enabled/Disabled: <reason> status badge probed at app start and on every Settings open or Test connection, a not-configured one shows only "Not configured"; a configured service whose last check failed is treated as disabled: Slink uploads fall back to the notebook's own storage, Karakeep paste-archiving and the New-note-from-URL archive option are blocked with an error toast, and the matching Settings toggles are disabled with the reason as hover title; S3 is display-only and its status changes no storage behaviour): outbound signed webhooks from `.notebook/integrations/<name>.toml` (HMAC-SHA256, breaker, redirects refused); inbound HMAC-authenticated webhooks to `/hooks/{slug}/{name}` writing notes with `hook:` attribution; secrets in platform.db, rotation without reload; delivery depth carried across the HTTP round trip so an echo terminates
 - Per-notebook server-side circuit breaker: every `/n/{slug}/...` route, bearer-token `/api/v1/n/{slug}/...` route, and inbound `/hooks/{slug}/{name}` webhook trips after `NOTEROOT_BREAKER_THRESHOLD` consecutive 5xx responses, fails fast with `503` + `Retry-After` while open, half-opens for one probe after `NOTEROOT_BREAKER_COOLDOWN`, and closes on success; notebook create/rename/delete stay exempt so a tripped notebook can still be fixed or removed
 - Scoped API tokens: hashed at rest, `resource:action[:qualifier]` grants, minted over the forward-auth surface, used against the bearer-authenticated `/api/v1` machine API (no CSRF — Authorization can't ride a cross-site request); see [docs/api.md](docs/api.md) for the route/scope reference, locked-notebook behaviour and credential handling
-- Proof plugins in `plugins/` (copy into the notebook, hit reload): frontmatter tagger, status-bar word count, theme preference — rendered by the UI's plugin panel strip
+- Proof server-side (Lua) plugins in `plugins/` (copy into the notebook, hit reload): frontmatter tagger, status-bar word count, theme preference — rendered by the UI's plugin panel strip
 
 ### Encryption at rest
 
@@ -518,7 +518,7 @@ Plugins and integrations are different things ([glossary](docs/architecture.md#p
 | Can touch UI | Yes (it is UI) | Yes, status panels | No |
 | Identity | None needed (runs as the signed-in user) | Declared permissions | Scoped API token / HMAC secret |
 
-Front-end plugins follow one manifest contract and register into a registry (`web/lib/plugin-registry.js`, [ADR 0010](docs/adr/0010-plugins-vs-integrations.md)); their code lives in `web/plugins/<id>/plugin.js` and the service worker's plugin precache list is generated (`make plugins`).
+Front-end plugins follow one manifest contract and register into a registry (`web/lib/plugin-registry.js`, [ADR 0010](docs/adr/0010-plugins-vs-integrations.md)); their code lives in `web/plugins/<id>/plugin.js` and the service worker's plugin precache list is generated (`make plugins`). Guide: [Writing a front-end plugin](docs/writing-a-plugin.md).
 
 **Server-side (Lua) plugins** live in `.notebook/plugins/<dir>/` with a `plugin.toml` manifest (name, version, entry, permissions) and a `plugin.lua` entry point — both git-friendly, neither containing a secret. Capabilities (`note:read`/`write`, `kv`, `ui.set_panel`, `fm.parse`/`build`) are permission-checked at call time with the same `resource:action[:qualifier]` grammar as API tokens; plugins are **read-only by default** and grouped by risk at approval. Commands are human-triggered over `POST /n/{slug}/plugins/{name}/commands/{command}`; hooks subscribe to the notebook's event bus (coalesced, actor-suppressed, depth-limited); panels land in platform.db and render in the UI's status strip. Everything runs async with a timeout and a circuit breaker, so no plugin can block a save. `POST /n/{slug}/plugins/reload` picks up an edited directory without a restart.
 
@@ -538,7 +538,7 @@ Stages 0–8 are the app. Stage 9 is a menu, not a queue.
 - **6** — transforms: image resize, video posters
 - **7** — object storage with presigned upload and authenticated reads
 - **8** — dedup, rename/move, quota, backups, import/export (restore drills: manual in #264, scheduled in #266)
-- **9** — plugins and integrations ✓ shipped: server-side (Lua) plugins (sandbox, tokens, bus), webhook integrations, and front-end plugins. The front-end plugin contract and registry are in (#179, umbrella #177, milestone 0.4.0); the plugin directory layout and generated precache are in (#180); Settings rows follow (#181, #182)
+- **9** — plugins and integrations ✓ shipped: server-side (Lua) plugins (sandbox, tokens, bus), webhook integrations, and front-end plugins. The front-end plugin contract and registry are in (#179, umbrella #177, milestone 0.4.0); the plugin directory layout and generated precache are in (#180); Settings rows follow (#181, #182); documentation and the plugin guide (#183)
 - **Encryption at rest** (#93) — phases 1 and 2 ✓ shipped: per-notebook, opt-in, notes/trash/local attachments, git history archived encrypted, in-memory search index, encrypted transform cache and backups, opaque names on disk (#192, including converting older encrypted notebooks on request, #218), offline `noteroot decrypt`. Open: S3 blobs, password change and key rotation
 
 ### Deferred
@@ -549,7 +549,7 @@ Everything below is deliberately out of scope until the core is good:
 - Note sharing and a public wiki view
 - AI features, embeddings, and vector search — the grounded assistant is designed but not built: [design](docs/design/ai-assistant.md), [ADR 0008](docs/adr/0008-ai-assistant-sidecar.md) (#237)
 - Local-first replication — a crash pad covers the realistic loss cases
-- Plugin updates and a marketplace (for server-side (Lua) plugins, front-end plugins and any future unified front-end plugins)
+- Plugin updates and a marketplace (for server-side (Lua) plugins and front-end plugins); user-installed front-end plugins
 
 ## Non-goals
 
@@ -573,7 +573,7 @@ Architecture decisions live in `docs/adr/`:
 - `0007` — S3 as the durable store, local disk as a disposable cache (#225; implementation #226-#233)
 - `0008` — grounded AI assistant as an out-of-process sidecar (#237; implementation #238-#244, proposed)
 - `0009` — offline editing with an IndexedDB store and outbox, superseding 0001 (#149; implementation #150-#162; conflict handling and at-rest mechanism proposed)
-- `0010` — plugins vs integrations and the front-end plugin model (#178; implementation #179-#183)
+- `0010` — plugins vs integrations and the front-end plugin model (#178; implementation #179-#183; guide: [writing-a-plugin](docs/writing-a-plugin.md))
 - `0011` — phone sheets show one view at a time, switched from a bottom dock (sidebar: Notes, Daily, Tags, Collections, Trash; note panel: Contents, Links, Tags, Info)
 
 Full reference: `docs/architecture.md`. Also `docs/design/ai-assistant.md`, `docs/storage-compatibility.md`, `docs/threat-model.md` and `docs/schema/frontmatter.json`.

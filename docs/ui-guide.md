@@ -522,6 +522,10 @@ integrations](architecture.md#plugins-vs-integrations). A *widget* is not a
 separate concept: Calendar and Pomodoro are plugins that happen to show a
 floating widget.
 
+To write a new front-end plugin, see [Writing a front-end plugin](writing-a-plugin.md).
+The in-app help (the ? button) has a **Plugins & integrations** section that
+says the same in short.
+
 Settings → Extensions → **Plugins** lists the two kinds of plugin there are
 today under two subheadings: **Front-end plugins** (browser-side) and
 **Server-side (Lua) plugins**. Its intro text says plugins extend noteroot from
@@ -697,7 +701,7 @@ options, split pane, note panel and the settings gear (so there is no longer a
 "Settings cannot be hidden" special case). Layouts saved earlier that mention
 now-fixed items are ignored for those items.
 
-The Calendar and Pomodoro buttons (#168) are mounted by their UI plugins only
+The Calendar and Pomodoro buttons (#168) are mounted by their front-end plugins only
 while enabled, so they are listed here only then (`isAvailable`; unlisted items
 keep their saved position). A plugin button hidden here stays hidden
 everywhere while the plugin keeps running. Enabling or disabling a plugin
@@ -707,7 +711,9 @@ On phones (≤ 720 px) all the right-aligned icons (note options, note panel,
 theme, help, settings, plugin buttons) collapse into one ⋮ **More** button
 (`#morebtn`, `lib/topbar-menu.js`). Its dropdown lists the currently visible
 icons with icon and name (hidden items are not listed; split pane is not
-offered); choosing one activates it. This replaces the Plugins-only 🧩 menu
+offered); choosing one activates it. Plugin entries come from the plugin
+registry, so the menu lists only plugins that are enabled and not hidden in
+Settings → Top bar (Calendar and Pomodoro today). This replaces the Plugins-only 🧩 menu
 (`#pluginsbtn`) of #168.
 
 ## Appearance and layout

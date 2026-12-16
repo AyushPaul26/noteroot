@@ -153,3 +153,23 @@ describe('switch-focus shortcut (#10)', () => {
     expect(SHORTCUTS.some((s) => s.keys.includes('Tab'))).toBe(true);
   });
 });
+
+describe('plugins and integrations in plain words (#183)', () => {
+  const section = HELP_SECTIONS.find((s) => s.id === 'extensions');
+
+  test('the guide explains the difference between a plugin and an integration', () => {
+    const text = section.items.join(' ');
+    expect(section.title).toBe('Plugins & integrations');
+    expect(text).toMatch(/Front-end plugins/);
+    expect(text).toMatch(/Server-side \(Lua\) plugins/);
+    expect(text).toMatch(/Integrations\*\* are connections to other services/);
+    expect(text).toMatch(/An integration is not a plugin/);
+  });
+
+  test('it renders as one of the help sections', () => {
+    const c = document.createElement('div');
+    renderHelp(c);
+    const titles = [...c.querySelectorAll('.help-section h3')].map((h) => h.textContent);
+    expect(titles).toContain('Plugins & integrations');
+  });
+});

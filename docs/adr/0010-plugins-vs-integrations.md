@@ -172,9 +172,10 @@ aliases. Test: `web/__tests__/unit/settings-labels.test.js`.
 
 ### Documentation (#183)
 
-README, `docs/ui-guide.md`, `docs/architecture.md`, `docs/api.md` and the
-in-app help use these terms; a "write a front-end plugin" section explains
-manifest, lifecycle, contributions, capabilities and precache.
+**Implemented in #183.** README, `docs/ui-guide.md`, `docs/architecture.md`,
+`docs/api.md` and the in-app help (section "Plugins & integrations",
+`web/lib/help.js`) use these terms; [`docs/writing-a-plugin.md`](../writing-a-plugin.md)
+explains manifest, lifecycle, contributions, capabilities and precache.
 
 ## Contract surface
 

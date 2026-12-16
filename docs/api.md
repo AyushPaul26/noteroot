@@ -129,6 +129,15 @@ Not on this surface, by design: folder create/move/delete (a path-qualified
 scope cannot describe a whole subtree), notebook create/rename/delete,
 token management, plugins and integrations. Those need a signed-in person.
 
+A note on words: **integrations** are connections between noteroot and
+external services (webhooks, Karakeep, Slink, S3), configured on the server;
+they are not plugins. Their session routes keep the `integrations` name
+(`/api/v1/integrations/*`, `/n/{slug}/integrations`, `/hooks/{slug}/{name}`):
+the routes were not renamed and there are no aliases. Plugins (front-end
+plugins, which run in the browser and have no API, and server-side (Lua)
+plugins, under `/n/{slug}/plugins`) are a separate thing; see
+[ADR 0010](adr/0010-plugins-vs-integrations.md).
+
 ### Idempotent writes (`Idempotency-Key`, #159)
 
 Note `PUT`, `PATCH`, `DELETE` and folder `POST`, `PATCH`, `DELETE` accept an

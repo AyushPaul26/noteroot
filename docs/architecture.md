@@ -727,7 +727,28 @@ application chrome are part of noteroot itself, always present, and cannot be
 switched off per notebook. Plugins are the optional extensions layered on top.
 
 "Widget" is not a third concept: Calendar and Pomodoro are plugins that happen
-to show a floating widget.
+to show a floating widget. The word is informal only; it is not a type in
+manifests, docs or labels.
+
+Definitions (ADR 0010):
+
+- **Front-end plugin**: an optional, mostly front-end extension with a manifest
+  and a lifecycle, enabled per notebook, not part of the core UI. It may declare
+  that it needs a server integration. Code in `web/plugins/<id>/plugin.js`.
+- **Server-side (Lua) plugin**: a sandboxed Lua extension that runs in the
+  server, per notebook; the server-side kind of plugin. Files in
+  `.notebook/plugins/<dir>/` (`plugin.toml`, `plugin.lua`), runtime in
+  `internal/plugins`. It is a plugin, not an integration, and is listed in
+  Settings → Plugins under its own subheading, apart from front-end plugins.
+  Not renamed and unchanged by ADR 0010.
+- **Integration**: a backend, server-configured connection with an external
+  service (webhooks, Karakeep, Slink, S3). Not an extension of the UI and never a
+  plugin; the routes keep their `integrations` names (no rename, no aliases).
+  A plugin may use an integration, never the reverse.
+- **Core UI**: status bar, sidebar sections, note panel, network indicator and
+  similar. Not a plugin and permanently out of scope as a contribution type.
+
+How to write a front-end plugin: [writing-a-plugin.md](writing-a-plugin.md).
 
 Front-end plugins follow one contract (#179, [ADR 0010](adr/0010-plugins-vs-integrations.md)):
 a manifest `{id, name, description, kind: 'ui', contributes, capabilities?,
@@ -750,7 +771,7 @@ still rely on the manual `v4` bump in `sw.js`. Plugin files ship same-origin,
 with no inline or remote script (CSP).
 
 **Front-end plugins** — the browser-side kind of plugin, separate from the server-side (Lua) layer. They are optional extensions enabled per notebook, not part of the core UI, and ship with noteroot today (first-party).
-Each plugin is a plain ES-module object carrying that manifest, `{id, name, description, kind, contributes, init(slug), destroy()}`.
+Each plugin is a plain ES-module object carrying that manifest, `{id, name, description, kind, contributes, capabilities?, init(slug), destroy?()}`.
 `lib/ui-plugins.js` keeps two kinds of `localStorage` state: enabled state per
 notebook (`noteroot_uiplugins_<slug>`) and plugin preferences per user
 (`noteroot_uipluginprefs`, one object keyed by plugin id), and `syncUiPlugins` /
