@@ -24,8 +24,14 @@
  * - 429 / 5xx: back off (`Retry-After` honoured), other notes continue.
  * - login redirect, HTML answer, 401: the engine stops in `needs-sign-in`,
  *   the operation stays as it was; `resume()` continues from it.
- * - 412: state `conflict` with the server's `currentSha`, the note's queue
- *   stops, others continue. Resolution is #154, not here.
+ * - 412 on an update (edit-edit) and 404 (the note was deleted or renamed
+ *   remotely): the remote stays and the local text is saved as a conflict copy
+ *   (`conflicts.js`), a `conflicts` store entry holds both versions and the
+ *   note's queued updates are dropped in the same transaction. Nothing is
+ *   forced and no text is dropped; the user decides later (#154, ADR 0009
+ *   "Conflict handling"). `counts.conflict` counts these entries too, and
+ *   `nr:conflicts-changed` fires when they change. Should the copy itself
+ *   fail, the operation is handled like any other failure of that kind.
  * - 422 "Idempotency-Key was already used for a different request": the first
  *   send of that key may have landed with other text. The op takes a new
  *   key once and goes again (its unchanged baseSha then yields 412 if it
@@ -64,7 +70,8 @@
  */
 
 import { isOnline as defaultIsOnline, whenOnline as defaultWhenOnline, onOfflineChange as defaultOnOfflineChange } from './offline.js';
-import { replayUpdate } from './notes-api.js';
+import { replayUpdate, replayCreate, getSource } from './notes-api.js';
+import { saveConflictCopy, conflictDate, CONFLICTS_CHANGED_EVENT } from './conflicts.js';
 import { createRunLock } from './sync-lock.js';
 
 export const BACKOFF_BASE_MS = 2000;
@@ -91,22 +98,27 @@ export function parseRetryAfter(value, nowMs) {
   return Math.min(RETRY_AFTER_MAX_MS, Math.max(0, ms));
 }
 
-/** What a failed send means: auth | offline | network | conflict | transient | failed. */
+/** What a failed send means: auth | offline | network | conflict | missing | transient | failed. */
 export function classifyFailure(e) {
   if (e?.authRequired || e?.status === 401) return 'auth';
   if (e?.offline) return 'offline';
   if (e?.status === undefined) return 'network';
   if (e?.status === 412) return 'conflict';
+  if (e?.status === 404) return 'missing';
   // The server saw this Idempotency-Key with a different request (idempotency.go).
   if (e?.status === 422 && /Idempotency-Key/i.test(e.message)) return 'key-reused';
   if (e.status === 429 || e.status >= 500) return 'transient';
   return 'failed';
 }
 
-/** The operations' counts by state; the only thing other tabs and the UI get. */
-export function countOps(ops) {
+/**
+ * The operations' counts by state; the only thing other tabs and the UI get.
+ * `conflicts` (unresolved conflict entries, #154) is added to `conflict`.
+ */
+export function countOps(ops, conflicts = 0) {
   const c = Object.fromEntries(COUNT_KEYS.map((k) => [k, 0]));
   c.total = ops.length;
+  c.conflict = conflicts;
   for (const o of ops) if (o.state in c) c[o.state] += 1;
   return c;
 }
@@ -148,6 +160,8 @@ const defaultLog = {
  * @param {() => Promise<string|null>} [o.getIdentity]  the session user (null: no check)
  * @param {() => Promise<void>} [o.onAccountReplaced]  clears the previous account's other local data
  * @param {(op:object, content:string) => Promise<{sha?:string}>} [o.send]
+ * @param {(slug:string, path:string, content:string, key:string) => Promise<{sha?:string}>} [o.createCopy]  create-only PUT of a conflict copy (412: name taken)
+ * @param {(slug:string, path:string) => Promise<{text:string, sha:string|null}>} [o.fetchRemote]  the remote text for the conflict entry
  * @param {() => boolean} [o.isOnline]
  * @param {() => Promise<void>} [o.whenOnline]
  * @param {(cb:(online:boolean)=>void) => (()=>void)} [o.onOfflineChange]
@@ -165,6 +179,8 @@ export function createSyncEngine({
   getIdentity = async () => null,
   onAccountReplaced = async () => {},
   send = (op, content) => replayUpdate(op.slug, op.path, content, { baseSha: op.baseSha, idempotencyKey: op.opId }),
+  createCopy = (slug, path, content, key) => replayCreate(slug, path, content, { idempotencyKey: key }),
+  fetchRemote = (slug, path) => getSource(slug, path, undefined, { preferLocal: false }),
   isOnline = defaultIsOnline,
   whenOnline = defaultWhenOnline,
   onOfflineChange = defaultOnOfflineChange,
@@ -192,6 +208,7 @@ export function createSyncEngine({
   let remoteRunning = false;
   let runId = null;
   let counts = emptyCounts();
+  let conflictCount = 0; // unresolved conflict entries in the store (#154)
   let nextAttemptAt = null;
   let active = null; // this tab's pending or running request for a run
   let rerun = null; // a trigger that arrived meanwhile: {force}
@@ -239,11 +256,23 @@ export function createSyncEngine({
 
   /** Tell the other tabs what this one is doing (counts and state only). */
   function announce() {
-    bus?.post({ type: 'sync:state', from: id, state: localRunning ? 'running' : (halt || 'idle'), counts });
+    bus?.post({ type: 'sync:state', from: id, state: localRunning ? 'running' : (halt || 'idle'), counts, conflicts: conflictCount });
   }
 
   function setCounts(ops) {
-    counts = countOps(ops);
+    counts = countOps(ops, conflictCount);
+    refresh();
+    announce();
+  }
+
+  /** Re-read how many conflicts wait (they change outside runs too: resolved by the user). */
+  async function refreshConflicts() {
+    if (destroyed) return;
+    const store = await getStore();
+    if (!store) return;
+    const n = await store.countConflicts();
+    counts = { ...counts, conflict: counts.conflict - conflictCount + n };
+    conflictCount = n;
     refresh();
     announce();
   }
@@ -279,8 +308,58 @@ export function createSyncEngine({
 
   const patch = async (store, op, fields, result) => ((await store.updateOp(op.seq, fields)) ? result : 'cleared');
 
-  async function handleFailure(store, op, e, run) {
-    const kind = classifyFailure(e);
+  /**
+   * Keep the local text of a conflicted update (#154): the remote stays, the
+   * text becomes a conflict copy next to it and a store entry records both.
+   * `reason` is 'edit-edit' (412) or 'edit-delete' (404). Resolves like
+   * `replayOne`: 'conflict' (settled), 'rotated' (the note changed meanwhile:
+   * go again), 'cleared', or what the failure of the copy itself means.
+   */
+  async function keepAsCopy(store, op, e, run, content, reason) {
+    let remote = null;
+    if (reason === 'edit-edit') {
+      try {
+        remote = await fetchRemote(op.slug, op.path);
+      } catch (err) {
+        // The server answers 412 for an update of a note that is gone, so
+        // only reading the remote tells the two apart.
+        if (err?.status === 404) reason = 'edit-delete';
+        else log.debug('the remote text could not be read for a conflict entry', { run, opId: op.opId });
+      }
+    }
+    let copy;
+    try {
+      copy = await saveConflictCopy({
+        path: op.path,
+        date: conflictDate(new Date(now())),
+        create: (copyPath, n) => createCopy(op.slug, copyPath, content, `${op.opId}:copy:${n}`),
+      });
+    } catch (err) {
+      return handleFailure(store, op, err, run, content, true);
+    }
+    const remoteSha = remote?.sha ?? e?.currentSha ?? null;
+    const entry = {
+      slug: op.slug, path: op.path, copyPath: copy.copyPath, kind: reason, remoteSha, localText: content, createdAt: now(),
+    };
+    if (remote) entry.remoteText = remote.text;
+    const settled = await store.settleConflict(op.seq, {
+      entry, sentContent: content, remote: remote ? { content: remote.text, sha: remoteSha } : null,
+    });
+    if (settled === null) return 'cleared';
+    if (settled === 'stale') {
+      log.warn('the note changed while its conflict was being kept, going again', { run, opId: op.opId });
+      return patch(store, op, { state: 'pending' }, 'rotated');
+    }
+    log.warn('operation conflicted, the local text was kept as a conflict copy', { run, opId: op.opId, type: op.type, kind: reason });
+    await refreshConflicts();
+    target.dispatchEvent(new CustomEvent(CONFLICTS_CHANGED_EVENT, { detail: { count: conflictCount } }));
+    return 'conflict';
+  }
+
+  async function handleFailure(store, op, e, run, content, fromCopy = false) {
+    let kind = classifyFailure(e);
+    // A refusal of the conflict copy itself is not another conflict: it must not loop.
+    if (fromCopy && (kind === 'conflict' || kind === 'missing')) kind = 'failed';
     const status = e?.status;
     if (kind === 'auth') {
       log.warn('replay needs a sign-in', { run, opId: op.opId, reason: e?.reason ?? status });
@@ -289,10 +368,8 @@ export function createSyncEngine({
     // Refused for being offline: wait for connectivity. Should the app think
     // it is online after all, it is an ordinary transient failure (backoff).
     if (kind === 'offline' && !isOnline()) return patch(store, op, { state: 'pending' }, 'offline');
-    if (kind === 'conflict') {
-      log.warn('operation conflicts with the server copy, its note waits for a decision', { run, opId: op.opId, type: op.type });
-      return patch(store, op, { state: 'conflict', currentSha: e.currentSha, lastError: { kind: 'conflict', status } }, 'conflict');
-    }
+    if (kind === 'conflict') return keepAsCopy(store, op, e, run, content, 'edit-edit');
+    if (kind === 'missing') return keepAsCopy(store, op, e, run, content, 'edit-delete');
     // The key was used for different text (a retry after a lost answer, with
     // newer text meanwhile): the first send may have landed. Take a new key once;
     // the unchanged baseSha then makes the server say 412 if it did, never apply twice.
@@ -328,7 +405,7 @@ export function createSyncEngine({
     try {
       res = await send(op, note.content);
     } catch (e) {
-      return handleFailure(store, op, e, run);
+      return handleFailure(store, op, e, run, note.content);
     }
     if (!(await store.completeUpdate(op.seq, { sha: res?.sha, sentContent: note.content }))) return 'cleared';
     log.info('operation replayed', { run, opId: op.opId, type: op.type, attempts: op.attempts });
@@ -411,6 +488,7 @@ export function createSyncEngine({
       return { outcome: 'no-store', sent: 0 };
     }
     let ops = await store.listOutbox();
+    conflictCount = await store.countConflicts();
     if (halt) return { outcome: halt, sent: 0 };
     // Queued edits are sent under the account they were made in, never another.
     let account;
@@ -485,7 +563,7 @@ export function createSyncEngine({
     if (unsupported.size) log.debug('operations of a type not replayed yet were left queued', { run, count: unsupported.size });
     if (sum.outcome === 'offline' || (sum.outcome === 'network' && !isOnline())) parkUntilOnline();
     if (sum.outcome !== 'stopped') scheduleRetry(ops);
-    counts = countOps(ops);
+    counts = countOps(ops, conflictCount);
     runId = null;
     refresh();
     announce();
@@ -602,7 +680,10 @@ export function createSyncEngine({
       remoteRunning = m.state === 'running';
       if (m.state === 'paused' || m.state === 'needs-sign-in' || m.state === 'account-mismatch') halt = m.state;
       else if (m.state === 'running' && halt === 'needs-sign-in') halt = null;
-      if (!localRunning) counts = cleanCounts(m.counts);
+      if (!localRunning) {
+        counts = cleanCounts(m.counts);
+        if (Number.isFinite(m.conflicts)) conflictCount = m.conflicts; // the entries live in the shared store
+      }
       refresh();
     } else if (m.type === 'sync:finished') {
       remoteRunning = false;
@@ -617,6 +698,8 @@ export function createSyncEngine({
   }
 
   bus?.subscribe(onMessage);
+  const onConflictsChanged = () => refreshConflicts().catch((e) => log.warn('could not count conflicts', { error: e?.name }));
+  target.addEventListener(CONFLICTS_CHANGED_EVENT, onConflictsChanged);
   const offConnectivity = onOfflineChange((online) => {
     if (!online) parkUntilOnline();
     else if (identityPending) {
@@ -643,6 +726,8 @@ export function createSyncEngine({
     stop,
     /** A normal run after a scoped clear: the other notebooks' queued edits go on. */
     restart: () => requestRun('restart'),
+    /** Re-count unresolved conflicts (after the user resolved one). */
+    refreshConflicts,
     /** Record the signed-in account as the owner of the local data (store just opened). */
     claimOwner,
     /** Whether any tab replays now (cross-tab through the run lock; this tab's own state without one). */
@@ -652,6 +737,7 @@ export function createSyncEngine({
       cancelRetry?.();
       cancelIdentityRetry?.();
       offConnectivity();
+      target.removeEventListener(CONFLICTS_CHANGED_EVENT, onConflictsChanged);
       lock.destroy();
       if (channel) {
         channel.onmessage = null;

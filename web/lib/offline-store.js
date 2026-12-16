@@ -241,7 +241,8 @@ function makeStore({ db, codec, now, newId, log }) {
   }
 
   const NOTE_PAYLOAD = ['path', 'content', 'baseSha', 'tempId', 'serverId'];
-  // `currentSha`: the server's sha a 412 reported, for the conflict flow (#154).
+  const CONFLICT_PAYLOAD = ['path', 'copyPath', 'kind', 'remoteSha', 'localText', 'remoteText'];
+  // `currentSha`: the server's sha a 412 reported (operations parked before #154).
   const OP_PAYLOAD = ['path', 'newPath', 'tempId', 'baseSha', 'createOnly', 'lastError', 'currentSha'];
 
   function pick(obj, keys) {
@@ -255,6 +256,15 @@ function makeStore({ db, codec, now, newId, log }) {
       id: n.id, slug: n.slug, dirty: n.dirty ? 1 : 0, updatedAt: n.updatedAt,
       sealed: await codec.seal(pick(n, NOTE_PAYLOAD)),
     };
+  }
+
+  async function sealConflict(c) {
+    return { id: c.id, slug: c.slug, createdAt: c.createdAt, sealed: await codec.seal(pick(c, CONFLICT_PAYLOAD)) };
+  }
+
+  async function decodeConflict(rec) {
+    const p = await codec.open(rec.sealed);
+    return { id: rec.id, slug: rec.slug, createdAt: rec.createdAt, ...p };
   }
 
   async function sealOp(o) {
@@ -424,6 +434,97 @@ function makeStore({ db, codec, now, newId, log }) {
     return { requeued: requeue };
   }
 
+  /** Unresolved conflicts (#154), oldest first; `slug` limits them to one notebook. */
+  async function listConflicts(slug) {
+    const raw = await run(['conflicts'], 'readonly', ({ conflicts }) => req(conflicts.getAll()));
+    const mine = raw.filter((r) => slug === undefined || r.slug === slug);
+    return (await Promise.all(mine.map(decodeConflict))).sort((a, b) => a.createdAt - b.createdAt);
+  }
+
+  async function getConflict(id) {
+    const rec = await run(['conflicts'], 'readonly', ({ conflicts }) => req(conflicts.get(id)));
+    return rec ? decodeConflict(rec) : null;
+  }
+
+  /** How many conflicts wait for a decision (no decoding), optionally of one notebook. */
+  function countConflicts(slug) {
+    return run(['conflicts'], 'readonly', async ({ conflicts }) => {
+      if (slug === undefined) return req(conflicts.count());
+      return (await req(conflicts.getAll())).filter((r) => r.slug === slug).length;
+    });
+  }
+
+  function addConflict(entry) {
+    return serial(() => addConflictLocked(entry));
+  }
+
+  async function addConflictLocked(entry) {
+    const rec = await sealConflict({ ...entry, id: newId(), createdAt: entry.createdAt ?? now() });
+    await run(['conflicts'], 'readwrite', ({ conflicts }) => req(conflicts.add(rec)));
+    log.debug('conflict recorded', { id: rec.id });
+    return rec.id;
+  }
+
+  /** Change fields of a conflict (the remote moved again). Resolves to the entry, or null when it is gone. */
+  function updateConflict(id, fields) {
+    return serial(async () => {
+      const cur = await getConflict(id);
+      if (!cur) return null;
+      const next = { ...cur, ...fields, id };
+      const rec = await sealConflict(next);
+      await run(['conflicts'], 'readwrite', ({ conflicts }) => req(conflicts.put(rec)));
+      return next;
+    });
+  }
+
+  /** Remove a conflict (resolved or dismissed). Resolves to whether it existed. */
+  function removeConflict(id) {
+    return serial(async () => {
+      const had = await run(['conflicts'], 'readwrite', async ({ conflicts }) => {
+        const found = await req(conflicts.get(id));
+        if (found) await req(conflicts.delete(id));
+        return !!found;
+      });
+      if (had) log.debug('conflict removed', { id });
+      return had;
+    });
+  }
+
+  /**
+   * A replayed update met a conflict (#154), settled in one transaction: the
+   * conflict entry is recorded, every queued update of the note is dropped
+   * (their text is the note copy's, and went into the conflict copy) and the
+   * local copy either becomes the clean remote text (`remote`:
+   * `{content, sha}`) or goes (the next read fetches it). Resolves to the
+   * conflict id, `'stale'` when the copy holds text newer than `sentContent`
+   * (the caller goes again; nothing changed), or null when the operation is
+   * gone (the store was cleared meanwhile).
+   */
+  function settleConflict(seq, { entry, sentContent, remote }) {
+    return serial(() => settleConflictLocked(seq, { entry, sentContent, remote }));
+  }
+
+  async function settleConflictLocked(seq, { entry, sentContent, remote }) {
+    const raw = await run(['outbox'], 'readonly', ({ outbox }) => req(outbox.get(seq)));
+    if (!raw) return null;
+    const op = await decodeOp(raw);
+    const note = await findNote(op.slug, op.path);
+    if (note && note.content !== sentContent) return 'stale';
+    const same = (await listOutbox()).filter((o) => o.slug === op.slug && o.path === op.path && o.type === 'update');
+    const rec = await sealConflict({ ...entry, id: newId(), createdAt: entry.createdAt ?? now() });
+    const noteRec = note && remote
+      ? (await noteRecord(op.slug, op.path, { content: remote.content, baseSha: remote.sha, dirty: false })).rec
+      : null;
+    await run(['outbox', 'notes', 'conflicts'], 'readwrite', async ({ outbox, notes, conflicts }) => {
+      await req(conflicts.add(rec));
+      for (const o of same) await req(outbox.delete(o.seq));
+      if (noteRec) await req(notes.put(noteRec));
+      else if (note) await req(notes.delete(note.id));
+    });
+    log.debug('conflict settled', { seq, id: rec.id });
+    return rec.id;
+  }
+
   /**
    * Move crash-pad drafts (localStorage `nr.pad.<slug>.<path>`) into the
    * store as dirty local copies. A key is removed only after the copy is
@@ -560,6 +661,7 @@ function makeStore({ db, codec, now, newId, log }) {
   return {
     getNote: findNote, listNotes, listDirty, putNote, removeNote,
     enqueue, listOutbox, updateOp, completeOp, completeUpdate,
+    listConflicts, getConflict, countConflicts, addConflict, updateConflict, removeConflict, settleConflict,
     importCrashPad, schemaVersion, countUnsynced, clear, getOwner, setOwner, claimAccount,
     close: () => db.close(),
   };

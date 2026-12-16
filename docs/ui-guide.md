@@ -853,8 +853,10 @@ renaming, moving and deleting offline are still refused (#152).
   session has expired, sending stops and the edits stay queued; sign in again
   (or return to the tab after signing in elsewhere) and sending continues from
   the first edit not yet sent. A note that was changed elsewhere in the
-  meantime is not overwritten: its queued edit is kept aside, marked as a
-  conflict, until it can be resolved (a later release); your other edits still
+  meantime is not overwritten: its queued edit is kept aside, kept as a
+  conflict copy (`<name> (conflict YYYY-MM-DD).md`) next to the current note
+  and listed as an unresolved conflict until it can be resolved (the resolution
+  dialog is a later release, #155); your other edits still
   go through.
 - Unlike that badge, which only appears once you're offline, a small
   **connectivity dot** just left of the *noteroot* title in the top bar is

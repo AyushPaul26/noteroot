@@ -157,6 +157,23 @@ export function createMemStore({ ops = [], notes = {} } = {}) {
       calls.push('completeUpdate');
       return { requeued: false };
     },
+    conflicts: [],
+    settleOutcome: null, // 'stale' | null to force what settleConflict answers
+    async countConflicts() { return store.conflicts.length; },
+    async settleConflict(s, { entry, sentContent, remote }) {
+      const o = outbox.find((x) => x.seq === s);
+      if (!o) return null;
+      const copy = copies.get(`${o.slug}/${o.path}`);
+      if (store.settleOutcome === 'stale') { store.settleOutcome = null; return 'stale'; }
+      if (copy && copy.content !== sentContent) return 'stale';
+      for (let i = outbox.length - 1; i >= 0; i--) if (outbox[i].slug === o.slug && outbox[i].path === o.path) outbox.splice(i, 1);
+      if (copy && remote) copies.set(`${o.slug}/${o.path}`, { content: remote.content, baseSha: remote.sha, dirty: false });
+      else copies.delete(`${o.slug}/${o.path}`);
+      const id = `c${store.conflicts.length + 1}`;
+      store.conflicts.push({ id, ...entry });
+      calls.push('settleConflict');
+      return id;
+    },
     clearAll() { outbox.length = 0; },
     owner: null,
     async getOwner() { return store.owner; },

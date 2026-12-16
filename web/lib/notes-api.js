@@ -269,6 +269,17 @@ export function replayUpdate(slug, path, content, { baseSha = null, idempotencyK
 }
 
 /**
+ * Create a note while replaying (#154), e.g. a conflict copy: `If-None-Match:
+ * *` so an existing path is a 412, an `Idempotency-Key` so a retry after a
+ * lost answer finds the same note, no redirects (a login wall throws
+ * {@link AuthRequiredError}) and no queueing.
+ */
+export function replayCreate(slug, path, content, { idempotencyKey }, f) {
+  const headers = { ...saveHeaders({ baseSha: null, createOnly: true }), 'Idempotency-Key': idempotencyKey };
+  return request('PUT', notePutUrl(slug, path), { body: content, headers, replay: true }, f);
+}
+
+/**
  * Save a note's source: {path, id, sha, mtime}. `baseSha` refuses to
  * overwrite a change made elsewhere (412), `createOnly` refuses an
  * existing path (412), `force` overwrites regardless.
@@ -318,11 +329,15 @@ export function createNote(slug, path, content, f) {
   return saveNote(slug, path, content, { createOnly: true }, f);
 }
 
-/** Soft-delete a note into the trash, guarded by its current sha. */
-export async function deleteNote(slug, path, f) {
-  const note = await getNote(slug, path, f);
+/**
+ * Soft-delete a note into the trash, guarded by its current sha, or by
+ * `baseSha` when the caller knows the version it means to delete (a change
+ * since is then a 412).
+ */
+export async function deleteNote(slug, path, f, { baseSha } = {}) {
+  const sha = baseSha ?? (await getNote(slug, path, f)).sha;
   return request('DELETE', `/n/${enc(slug)}/note?path=${enc(path)}`, {
-    headers: { ...JSON_TYPE, 'If-Match': `"${note.sha}"` },
+    headers: { ...JSON_TYPE, 'If-Match': `"${sha}"` },
   }, f);
 }
 

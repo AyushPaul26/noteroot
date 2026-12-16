@@ -4,7 +4,7 @@ import {
   deleteFolder, getFolderPrefs, setFolderPref, listTrash, restoreTrash, getNote, getSource, getRaw,
   deleteTrashEntry, setTrashRetention, purgeTrash,
   restoreTrashFolder, deleteTrashFolder,
-  saveNote, replayUpdate, exportNotebook, exportSelection, importNotebook, createBackup, resourceStats,
+  saveNote, replayUpdate, replayCreate, exportNotebook, exportSelection, importNotebook, createBackup, resourceStats,
   createNotebook, renameNotebook, deleteNotebook,
   listResources, deleteResource, verifyResource, listResourceRefs, fetchResourceFromUrl, listTags, listKarakeepBookmarks,
   lockStatus, setLock, removeLock, unlock, relock,
@@ -73,6 +73,14 @@ test('deleteNote fetches the sha then sends If-Match', async () => {
   expect(f.calls[1].init.method).toBe('DELETE');
   expect(f.calls[1].init.headers['If-Match']).toBe('"deadbeef"');
   expect(f.calls[1].init.headers['Content-Type']).toBe('application/json');
+});
+
+test('deleteNote with a baseSha skips the lookup and guards with it', async () => {
+  const f = mockFetch([{ status: 200, body: { trashed: ['t'] } }]);
+  await deleteNote('nb', 'a.md', f, { baseSha: 'known' });
+  expect(f).toHaveBeenCalledTimes(1);
+  expect(f.calls[0].init.method).toBe('DELETE');
+  expect(f.calls[0].init.headers['If-Match']).toBe('"known"');
 });
 
 test('deleteNote stops when the lookup fails', async () => {
@@ -1232,5 +1240,27 @@ describe('replayUpdate (#153)', () => {
     const f = fetchOf(answer());
     await expect(run(f)).rejects.toMatchObject({ offline: true });
     expect(f).not.toHaveBeenCalled();
+  });
+});
+
+describe('replayCreate (#154)', () => {
+  const ok = { ok: true, status: 200, statusText: '', type: 'basic', redirected: false, headers: { get: (k) => (k === 'Content-Type' ? 'application/json' : '') }, json: async () => ({ sha: 'c1' }) };
+
+  test('creates only (If-None-Match), with the key, without redirects or queueing', async () => {
+    const f = jest.fn(async () => ok);
+    expect(await replayCreate('nb', 'a (conflict 2026-01-01).md', 'text', { idempotencyKey: 'op:copy:1' }, f)).toEqual({ sha: 'c1' });
+    const [url, init] = f.mock.calls[0];
+    expect(url).toContain('path=a%20(conflict%202026-01-01).md');
+    expect(init).toMatchObject({ method: 'PUT', body: 'text', redirect: 'manual' });
+    expect(init.headers['If-None-Match']).toBe('*');
+    expect(init.headers['If-Match']).toBeUndefined();
+    expect(init.headers['Idempotency-Key']).toBe('op:copy:1');
+  });
+
+  test('a taken path is a 412 and a login page is a sign-in request', async () => {
+    const taken = { ...ok, ok: false, status: 412, json: async () => ({ error: 'exists' }) };
+    await expect(replayCreate('nb', 'a.md', 'x', { idempotencyKey: 'k' }, jest.fn(async () => taken))).rejects.toMatchObject({ status: 412 });
+    const html = { ...ok, headers: { get: () => 'text/html' } };
+    await expect(replayCreate('nb', 'a.md', 'x', { idempotencyKey: 'k' }, jest.fn(async () => html))).rejects.toMatchObject({ authRequired: true });
   });
 });

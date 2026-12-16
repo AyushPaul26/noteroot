@@ -253,6 +253,24 @@ row: no text from either side is dropped without an explicit user choice):
 | rename-edit (local rename, remote edit) | 412 or success | Renames do not change content, so nothing is lost: applied; a target path collision (409/412) becomes a `failed` operation shown to the user. |
 | create-create | 412 on `If-None-Match: *` | The remote note is untouched. The offline note is saved under a non-colliding name (conflict copy name) and the user is told. |
 
+As built (#154): the engine replays `update` operations only, so edit-edit
+(412) and edit-delete / rename-edit (404) are handled in the engine; the
+delete-edit and create-create entries are supported by the store and the
+resolution API (`web/lib/conflicts.js`) and wait for those operation types to
+be queued (#152). On 412 the engine reads the remote note; a 404 there is
+treated as edit-delete. The copy is saved at `<name> (conflict YYYY-MM-DD).md`
+(numbered when taken) and the copy, the entry and the op removal are settled
+together. Resolution API `createConflictApi`: `keepBoth`, `useLocal`,
+`useRemote`, `deleteAnyway`, `dismiss`. Destructive choices need
+`confirmed: true` (else `ConflictError` `confirm-required`) and are guarded by
+the entry's `remoteSha`: if the remote moved since, nothing is overwritten.
+Each resolution fires `nr:conflicts-changed` on `window` with the remaining
+count. On a 404 the text always goes to the conflict-copy name (a deleted
+and a renamed original look the same). The conflict entry replaces the old
+`conflict` operation state: the operation is removed in the same transaction
+that records the entry, and `counts.conflict` counts entries. The resolution
+dialog is part of #155.
+
 Unresolved conflicts persist in the `conflicts` store with all versions, so a
 reload or a closed tab loses nothing. Force overwrite stays available behind
 a confirmation and is never automatic.
@@ -471,9 +489,10 @@ Decisions as built (`web/lib/sync-engine.js`, `sync-lock.js`, `notes-api.js`
   No cap on attempts: an op is never dropped.
 - **States.** Engine: `idle | running | paused | needs-sign-in | offline` + counts
   (`total, pending, inflight, conflict, failed, paused`). Op states reuse the
-  store's: a 412 sets state `conflict` (the "conflict-pending" of the ticket) with
-  `currentSha` (sealed payload field); other 4xx set `failed`. Both stay queued and
-  block only their note.
+  store's: other 4xx set `failed` and stay queued, blocking only their note. A 412
+  no longer leaves an op in state `conflict` (#154): the op is replaced by a
+  `conflicts` entry (see conflict handling), and `counts.conflict` counts
+  unresolved entries.
 - **In-flight recovery rule.** An op is marked `inflight` before its request. Only
   the run-lock holder replays, so an `inflight` op seen at the start of a run
   belongs to a dead or answer-less run: it is sent again with the same
@@ -575,7 +594,7 @@ Decisions as built (`web/lib/sync-engine.js`, `sync-lock.js`, `notes-api.js`
   apart from the precache list. Static cache is now `noteroot-static-v8-<hash>`
   (`sync-engine.js`, `sync-lock.js` precached).
 - **Not here:** structural op types (#152; an op of another type stays queued and
-  holds back its note), conflict resolution (#154), status UI (#155).
+  holds back its note), status UI and the resolution dialog (#155). Conflict handling is #154, below.
 
 ## Consequences
 
@@ -628,7 +647,7 @@ Decisions as built (`web/lib/sync-engine.js`, `sync-lock.js`, `notes-api.js`
 | #151 | Decision 2 (chokepoint queues instead of `OfflineError`), coalescing. **Implemented**, see "Offline note updates (#151)" below |
 | #152 | Data model: identity (`tempId` to ULID), structural operations, folding and ordering rules |
 | #153 | Sync engine rules; Tab safety. **Implemented**, see "Sync engine (#153)" |
-| #154 | Conflict handling (conflict copy, resolution UI, `conflicts` store; provisional per #175) |
+| #154 | Conflict handling (conflict copy, `conflicts` store, resolution API; provisional per #175). **Implemented** for edit-edit and edit-delete in the engine; delete-edit and create-create are API-only until #152; the resolution dialog is #155 |
 | #155 | Sync engine rules (status states: pending, syncing, paused needs login, conflicts, failed); uses `state` of the outbox |
 | #156 | Exclusions (local search fallback in v1); Data model (`notes`, `tree`) |
 | #157 | Exclusions: deferred, out of v1 |

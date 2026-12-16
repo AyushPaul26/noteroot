@@ -688,3 +688,95 @@ describe('claimAccount is atomic (#153 QA-3.2)', () => {
     tab2.close();
   });
 });
+
+describe('conflicts store (#154)', () => {
+  const entry = (extra = {}) => ({
+    slug: 'work', path: 'a.md', copyPath: 'a (conflict 2026-01-01).md', kind: 'edit-edit',
+    remoteSha: 'r1', localText: 'local', remoteText: 'remote', ...extra,
+  });
+
+  test('add, list, get, count and remove; the payload is sealed, the index fields are not', async () => {
+    const sealed = [];
+    const codec = { seal: async (v) => { sealed.push(v); return { box: JSON.stringify(v) }; }, open: async (b) => JSON.parse(b.box) };
+    const s = await open({ codec, now: () => 5 });
+    const id = await s.addConflict(entry());
+    const other = await s.addConflict(entry({ slug: 'play', path: 'b.md' }));
+    expect(await s.countConflicts()).toBe(2);
+    expect(await s.countConflicts('work')).toBe(1);
+    expect(await s.getConflict(id)).toEqual({ id, createdAt: 5, ...entry() });
+    expect((await s.listConflicts()).map((c) => c.id)).toEqual([id, other]);
+    expect((await s.listConflicts('play')).map((c) => c.path)).toEqual(['b.md']);
+    expect(sealed[0]).toMatchObject({ localText: 'local', remoteText: 'remote', path: 'a.md' });
+    expect(sealed[0].slug).toBeUndefined();
+    expect(await s.removeConflict(id)).toBe(true);
+    expect(await s.removeConflict(id)).toBe(false);
+    expect(await s.getConflict(id)).toBeNull();
+    expect(await s.countUnsynced()).toMatchObject({ conflicts: 1 });
+    s.close();
+  });
+
+  test('updateConflict changes fields of an entry and keeps the rest sealed; a gone entry resolves null', async () => {
+    const s = await open();
+    const id = await s.addConflict(entry());
+    expect(await s.updateConflict(id, { remoteSha: 'r2', remoteText: 'again' })).toMatchObject({ id, remoteSha: 'r2' });
+    expect(await s.getConflict(id)).toMatchObject({ remoteSha: 'r2', remoteText: 'again', localText: 'local', slug: 'work' });
+    expect(await s.updateConflict('nope', { remoteSha: 'x' })).toBeNull();
+    s.close();
+  });
+
+  test('conflicts are listed oldest first, keep a given createdAt and survive reopening', async () => {
+    const s = await open();
+    await s.addConflict(entry({ path: 'late.md', createdAt: 20 }));
+    await s.addConflict(entry({ path: 'early.md', createdAt: 10 }));
+    s.close();
+    const again = await open();
+    expect((await again.listConflicts()).map((c) => c.path)).toEqual(['early.md', 'late.md']);
+    await again.clear('work');
+    expect(await again.countConflicts()).toBe(0);
+    again.close();
+  });
+
+  test('settleConflict records the entry, drops the note\'s queued updates and makes the copy the remote text', async () => {
+    const s = await open();
+    await s.enqueue({ type: 'update', slug: 'work', path: 'a.md', baseSha: 's0' }, { note: { path: 'a.md', fields: { content: 'local', dirty: true } } });
+    await s.enqueue({ type: 'update', slug: 'work', path: 'a.md', baseSha: 's0' });
+    await s.enqueue({ type: 'update', slug: 'work', path: 'other.md', baseSha: 's0' });
+    const [first] = await s.listOutbox();
+    const id = await s.settleConflict(first.seq, { entry: entry(), sentContent: 'local', remote: { content: 'remote', sha: 'r1' } });
+    expect((await s.listOutbox()).map((o) => o.path)).toEqual(['other.md']);
+    expect(await s.getConflict(id)).toMatchObject({ kind: 'edit-edit', localText: 'local' });
+    expect(await s.getNote('work', 'a.md')).toMatchObject({ content: 'remote', baseSha: 'r1', dirty: false });
+    s.close();
+  });
+
+  test('without a remote text the local copy goes (the next read fetches it)', async () => {
+    const s = await open();
+    await s.enqueue({ type: 'update', slug: 'work', path: 'a.md' }, { note: { path: 'a.md', fields: { content: 'local', dirty: true } } });
+    const [op] = await s.listOutbox();
+    expect(typeof (await s.settleConflict(op.seq, { entry: entry(), sentContent: 'local', remote: null }))).toBe('string');
+    expect(await s.getNote('work', 'a.md')).toBeNull();
+    s.close();
+  });
+
+  test('without a local copy only the operations and the entry change', async () => {
+    const s = await open();
+    await s.enqueue({ type: 'update', slug: 'work', path: 'a.md' });
+    const [op] = await s.listOutbox();
+    expect(typeof (await s.settleConflict(op.seq, { entry: entry(), sentContent: 'x', remote: { content: 'r', sha: 's' } }))).toBe('string');
+    expect(await s.getNote('work', 'a.md')).toBeNull();
+    expect(await s.listOutbox()).toEqual([]);
+    s.close();
+  });
+
+  test('text newer than what was sent is stale: nothing changes; a vanished operation resolves null', async () => {
+    const s = await open();
+    await s.enqueue({ type: 'update', slug: 'work', path: 'a.md' }, { note: { path: 'a.md', fields: { content: 'newer', dirty: true } } });
+    const [op] = await s.listOutbox();
+    expect(await s.settleConflict(op.seq, { entry: entry(), sentContent: 'older', remote: null })).toBe('stale');
+    expect(await s.listOutbox()).toHaveLength(1);
+    expect(await s.countConflicts()).toBe(0);
+    expect(await s.getNote('work', 'a.md')).toMatchObject({ content: 'newer', dirty: true });
+    expect(await s.settleConflict(999, { entry: entry(), sentContent: 'x', remote: null })).toBeNull();
+    s.close();
+  });
+});

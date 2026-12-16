@@ -153,19 +153,31 @@ test('a login page in answer to a replayed edit pauses the engine; the outbox is
   expect(puts[1].headers['Idempotency-Key']).toBe(ops[0].opId); // the same operation, same key
 });
 
-test('a 412 on replay marks that operation as a conflict with currentSha and keeps the text', async () => {
+test('a 412 on replay keeps the remote, saves the local text as a conflict copy and records a conflict entry (#154)', async () => {
   await goOffline();
   await saveNote('nb', 'a.md', 'will conflict', { baseSha: 'new-2' });
   puts.length = 0;
   putMode = 'conflict';
   const finished = [];
   window.addEventListener('nr:replay-finished', (e) => finished.push(e.detail));
+  const changed = [];
+  window.addEventListener('nr:conflicts-changed', (e) => changed.push(e.detail.count));
   down = false;
   setOnline(true);
   await until(() => finished.some((d) => d.outcome === 'drained'), 'run finished');
-  const [op] = await withStore((s) => s.listOutbox());
-  expect(op).toMatchObject({ state: 'conflict', currentSha: 'remote9' });
-  expect((await withStore((s) => s.getNote('nb', 'a.md'))).content).toBe('will conflict');
+  expect(await withStore((s) => s.listOutbox())).toEqual([]);
+  const [entry] = await withStore((s) => s.listConflicts());
+  expect(entry).toMatchObject({
+    slug: 'nb', path: 'a.md', kind: 'edit-edit', localText: 'will conflict', remoteText: RAW, remoteSha: 's1',
+  });
+  expect(entry.copyPath).toMatch(/^a \(conflict \d{4}-\d{2}-\d{2}\)\.md$/);
+  const copyPut = puts.find((p) => p.path === entry.copyPath);
+  expect(copyPut).toMatchObject({ body: 'will conflict' });
+  expect(copyPut.headers['If-None-Match']).toBe('*');
+  expect(copyPut.headers['If-Match']).toBeUndefined();
+  // The local copy is the remote text again, clean; the conflict is counted.
+  expect(await withStore((s) => s.getNote('nb', 'a.md'))).toMatchObject({ content: RAW, dirty: false, baseSha: 's1' });
+  expect(changed).toContain(1);
   putMode = 'ok';
 });
 

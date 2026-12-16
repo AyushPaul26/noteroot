@@ -43,6 +43,7 @@ function setup({ ops = [], notes, send, online = true, locks = null, hub = null,
   const events = [];
   target.addEventListener(REPLAY_FINISHED_EVENT, (e) => events.push(e.detail));
   const sends = [];
+  const copies = [];
   const doSend = send || (async (o) => ({ sha: `sha-${o.seq}` }));
   const lg = log();
   const engine = createSyncEngine({
@@ -53,6 +54,11 @@ function setup({ ops = [], notes, send, online = true, locks = null, hub = null,
       sends.push({ opId: o.opId, path: o.path, baseSha: o.baseSha, content, outboxSize: store.outbox.length, state: store.outbox.find((x) => x.seq === o.seq)?.state });
       return doSend(o, content);
     },
+    createCopy: async (slug, path, content, key) => {
+      copies.push({ slug, path, content, key });
+      return (rest.createCopy || (async () => ({ sha: 'copy-sha' })))(slug, path, content, key);
+    },
+    fetchRemote: rest.fetchRemote || (async () => ({ text: 'remote text', sha: 'remote-sha' })),
     ...net,
     locks,
     createChannel: hub ? hub.createChannel : () => null,
@@ -63,7 +69,7 @@ function setup({ ops = [], notes, send, online = true, locks = null, hub = null,
     newId: rest.newId || (() => `id-${Math.random().toString(36).slice(2, 10)}`),
     log: lg,
   });
-  return { engine, store, net, target, events, sends, clock, log: lg };
+  return { engine, store, net, target, events, sends, copies, clock, log: lg };
 }
 
 describe('pure helpers', () => {
@@ -106,13 +112,15 @@ describe('pure helpers', () => {
     expect(classifyFailure(httpError(503))).toBe('transient');
     expect(classifyFailure(httpError(500))).toBe('transient');
     expect(classifyFailure(httpError(403))).toBe('failed');
-    expect(classifyFailure(httpError(404))).toBe('failed');
+    expect(classifyFailure(httpError(404))).toBe('missing');
     expect(classifyFailure(httpError(422))).toBe('failed');
   });
 
   test('countOps counts by state and ignores states it does not know', () => {
     expect(countOps([{ state: 'pending' }, { state: 'pending' }, { state: 'conflict' }, { state: 'weird' }]))
       .toEqual({ total: 4, pending: 2, inflight: 0, conflict: 1, failed: 0, paused: 0 });
+    // Unresolved conflict entries (#154) count as conflicts too.
+    expect(countOps([{ state: 'conflict' }], 2)).toEqual({ total: 1, pending: 0, inflight: 0, conflict: 3, failed: 0, paused: 0 });
   });
 });
 
@@ -407,23 +415,225 @@ describe('auth expiry', () => {
 });
 
 describe('412 conflicts and other refusals', () => {
-  test('a 412 records currentSha, marks the operation conflict, stops that note and lets others continue', async () => {
-    const { engine, store, sends, log: lg } = setup({
+  test('a 412 keeps the note unsent: its text goes to a conflict copy, an entry records both, others continue (#154)', async () => {
+    const { engine, store, sends, copies, log: lg } = setup({
       ops: [op('a.md'), op('a.md'), op('b.md')],
       notes: Object.fromEntries([note('a.md'), note('b.md')]),
       send: async (o) => { if (o.path === 'a.md') throw httpError(412, { currentSha: 'remote1' }); return { sha: 'ok' }; },
     });
     await engine.start();
     expect(sends.map((s) => s.path)).toEqual(['a.md', 'b.md']);
-    expect(store.outbox).toHaveLength(2);
-    expect(store.outbox[0]).toMatchObject({ state: 'conflict', currentSha: 'remote1', lastError: { kind: 'conflict', status: 412 } });
-    expect(store.outbox[1]).toMatchObject({ state: 'pending', attempts: 0 });
-    expect(engine.getState().counts).toMatchObject({ conflict: 1, pending: 1, total: 2 });
-    expect(lg.warn).toHaveBeenCalledWith(expect.stringContaining('conflicts'), expect.objectContaining({ type: 'update' }));
+    expect(copies).toHaveLength(1);
+    expect(copies[0]).toMatchObject({ slug: 'nb', content: 'text of a.md' });
+    expect(copies[0].path).toMatch(/^a \(conflict \d{4}-\d{2}-\d{2}\)\.md$/);
+    expect(copies[0].key).toBe(`${sends[0].opId}:copy:1`);
+    // Both queued updates of the note went with the settled conflict; b.md was sent.
+    expect(store.outbox).toEqual([]);
+    expect(store.conflicts).toHaveLength(1);
+    expect(store.conflicts[0]).toMatchObject({
+      slug: 'nb', path: 'a.md', copyPath: copies[0].path, kind: 'edit-edit', remoteSha: 'remote-sha',
+      localText: 'text of a.md', remoteText: 'remote text',
+    });
+    expect(store.copies.get('nb/a.md')).toMatchObject({ content: 'remote text', baseSha: 'remote-sha', dirty: false });
+    expect(engine.getState().counts).toMatchObject({ conflict: 1, total: 0 });
+    expect(JSON.stringify(lg.warn.mock.calls)).not.toContain('text of a.md');
+    expect(lg.warn).toHaveBeenCalledWith(expect.stringContaining('conflict copy'), expect.objectContaining({ type: 'update', kind: 'edit-edit' }));
 
-    // A later run does not touch the conflicted note either.
+    // A later run does not send the conflicted note again.
     await engine.replayNow();
     expect(sends.map((s) => s.path)).toEqual(['a.md', 'b.md']);
+    expect(engine.getState().counts.conflict).toBe(1);
+  });
+
+  test('the conflict event fires with the count, and another change of the store is picked up by refreshConflicts', async () => {
+    const { engine, store, target } = setup({
+      ops: [op('a.md')],
+      send: async () => { throw httpError(412); },
+    });
+    const counts = [];
+    target.addEventListener('nr:conflicts-changed', (e) => counts.push(e.detail.count));
+    await engine.start();
+    expect(counts).toContain(1);
+    expect(store.conflicts[0].remoteSha).toBe('remote-sha');
+    // The user resolved it elsewhere: the event makes the engine count again.
+    store.conflicts.length = 0;
+    target.dispatchEvent(new CustomEvent('nr:conflicts-changed', { detail: { count: 0 } }));
+    await flush();
+    expect(engine.getState().counts.conflict).toBe(0);
+    await engine.refreshConflicts();
+    expect(engine.getState().counts.conflict).toBe(0);
+  });
+
+  test('another tab\'s conflict count is followed, and a later local recount is relative to it', async () => {
+    const hub = createFakeBus();
+    const { engine, store } = setup({ hub });
+    const raw = hub.createChannel('noteroot-sync');
+    raw.postMessage({ type: 'sync:state', from: 'x', state: 'idle', counts: { total: 0, conflict: 2 }, conflicts: 2 });
+    await flush();
+    expect(engine.getState().counts.conflict).toBe(2);
+    store.conflicts.push({ id: 'only' });
+    await engine.refreshConflicts();
+    expect(engine.getState().counts.conflict).toBe(1);
+  });
+
+  test('a run announces its conflict count to the other tabs', async () => {
+    const hub = createFakeBus();
+    const { engine, store } = setup({ hub, locks: createFakeLocks(), ops: [op('a.md')], send: async () => { throw httpError(412); } });
+    const raw = hub.createChannel('noteroot-sync');
+    const seen = [];
+    raw.onmessage = (ev) => seen.push(ev.data);
+    await engine.start();
+    await flush();
+    expect(store.conflicts).toHaveLength(1);
+    expect(seen.filter((m) => m.type === 'sync:state').map((m) => m.conflicts)).toContain(1);
+  });
+
+  test('stored conflicts count at the start even with an empty outbox', async () => {
+    const store = createMemStore({});
+    store.conflicts.push({ id: 'c1' }, { id: 'c2' });
+    const { engine } = setup({ store });
+    await engine.start();
+    expect(engine.getState().counts).toMatchObject({ conflict: 2, total: 0 });
+  });
+
+  test('without the remote text (fetch fails) the entry has no remoteText and falls back to currentSha; the local copy goes', async () => {
+    const { engine, store } = setup({
+      ops: [op('a.md')],
+      send: async () => { throw httpError(412, { currentSha: 'cur1' }); },
+      fetchRemote: async () => { throw httpError(500); },
+    });
+    await engine.start();
+    expect(store.conflicts[0]).toMatchObject({ kind: 'edit-edit', remoteSha: 'cur1' });
+    expect('remoteText' in store.conflicts[0]).toBe(false);
+    expect(store.copies.has('nb/a.md')).toBe(false);
+  });
+
+  test('without any sha the entry records null', async () => {
+    const { engine, store } = setup({
+      ops: [op('a.md')],
+      send: async () => { throw httpError(412); },
+      fetchRemote: async () => { throw new Error('offline'); },
+    });
+    await engine.start();
+    expect(store.conflicts[0].remoteSha).toBeNull();
+  });
+
+  test('a 404 (remote deleted or renamed) recreates the local text as a conflict copy and records edit-delete without a fetch', async () => {
+    const fetchRemote = jest.fn();
+    const { engine, store, copies } = setup({ ops: [op('a.md')], send: async () => { throw httpError(404); }, fetchRemote });
+    await engine.start();
+    expect(fetchRemote).not.toHaveBeenCalled();
+    expect(copies).toHaveLength(1);
+    expect(store.conflicts[0]).toMatchObject({ kind: 'edit-delete', path: 'a.md', copyPath: copies[0].path, localText: 'text of a.md', remoteSha: null });
+    expect('remoteText' in store.conflicts[0]).toBe(false);
+    expect(store.outbox).toEqual([]);
+    expect(store.copies.has('nb/a.md')).toBe(false);
+  });
+
+  test('a 412 whose remote is gone (the server never answers 404 for an update) is an edit-delete: text recreated as a copy', async () => {
+    const { engine, store, copies } = setup({
+      ops: [op('a.md')],
+      send: async () => { throw httpError(412); },
+      fetchRemote: async () => { throw httpError(404); },
+    });
+    await engine.start();
+    expect(copies).toHaveLength(1);
+    expect(store.conflicts[0]).toMatchObject({ kind: 'edit-delete', path: 'a.md', copyPath: copies[0].path, localText: 'text of a.md', remoteSha: null });
+    expect('remoteText' in store.conflicts[0]).toBe(false);
+    expect(store.outbox).toEqual([]);
+    expect(store.copies.has('nb/a.md')).toBe(false);
+  });
+
+  test('a taken copy name (412 on create) moves on to the next suffix', async () => {
+    let n = 0;
+    const { engine, store, copies } = setup({
+      ops: [op('dir/a.md')],
+      send: async () => { throw httpError(412); },
+      createCopy: async () => { if (n++ < 2) throw httpError(412); return { sha: 'c' }; },
+    });
+    await engine.start();
+    expect(copies.map((c) => c.path.replace(/\d{4}-\d{2}-\d{2}/, 'D'))).toEqual([
+      'dir/a (conflict D).md', 'dir/a (conflict D) 2.md', 'dir/a (conflict D) 3.md',
+    ]);
+    expect(copies.map((c) => c.key.split(':copy:')[1])).toEqual(['1', '2', '3']);
+    expect(store.conflicts[0].copyPath).toBe(copies[2].path);
+  });
+
+  test('text typed while the conflict was being kept is never dropped: the operation goes again', async () => {
+    const { engine, store, copies } = setup({
+      ops: [op('a.md')],
+      send: async () => { if (!store.retried) throw httpError(412); return { sha: 'ok' }; },
+      createCopy: async () => { store.settleOutcome = 'stale'; store.retried = true; return { sha: 'c' }; },
+    });
+    await engine.start();
+    expect(copies).toHaveLength(1);
+    expect(store.conflicts).toEqual([]);
+    expect(store.outbox).toEqual([]); // the second send went through
+    expect(store.completed.sentContent).toBe('text of a.md');
+  });
+
+  test('a store cleared while the conflict is kept ends the run as cleared', async () => {
+    const { engine, store, events } = setup({
+      ops: [op('a.md')],
+      send: async () => { throw httpError(412); },
+      createCopy: async () => { store.clearAll(); return { sha: 'c' }; },
+    });
+    await engine.start();
+    expect(store.conflicts).toEqual([]);
+    expect(events[0].outcome).toBe('cleared');
+  });
+
+  test('a copy refused by the server is a failure of the operation, which stays queued; no loop on 412/404', async () => {
+    const a = setup({ ops: [op('a.md')], send: async () => { throw httpError(412); }, createCopy: async () => { throw httpError(403); } });
+    await a.engine.start();
+    expect(a.store.outbox[0]).toMatchObject({ state: 'failed', lastError: { kind: 'http', status: 403 } });
+    expect(a.store.conflicts).toEqual([]);
+
+    const b = setup({ ops: [op('a.md')], send: async () => { throw httpError(404); }, createCopy: async () => { throw httpError(404); } });
+    await b.engine.start();
+    expect(b.store.outbox[0]).toMatchObject({ state: 'failed', lastError: { kind: 'http', status: 404 } });
+    expect(b.copies).toHaveLength(1);
+  });
+
+  test('a copy that fails on the network backs the operation off; nothing is lost', async () => {
+    const { engine, store } = setup({
+      ops: [op('a.md')],
+      send: async () => { throw httpError(412); },
+      createCopy: async () => { throw new TypeError('Failed to fetch'); },
+    });
+    await engine.start();
+    expect(store.outbox[0]).toMatchObject({ state: 'pending', attempts: 1 });
+    expect(store.conflicts).toEqual([]);
+  });
+
+  test('a store that cannot count conflicts at refresh time is logged, not thrown', async () => {
+    const { engine, store, target, log: lg } = setup({ ops: [] });
+    await engine.start();
+    store.countConflicts = async () => { throw new Error('closed'); };
+    target.dispatchEvent(new CustomEvent('nr:conflicts-changed', { detail: {} }));
+    await flush();
+    expect(lg.warn).toHaveBeenCalledWith('could not count conflicts', { error: 'Error' });
+  });
+
+  test('refreshConflicts does nothing without a store or after destroy', async () => {
+    const a = setup({ getStore: async () => null });
+    await a.engine.refreshConflicts();
+    const b = setup({});
+    b.engine.destroy();
+    await b.engine.refreshConflicts();
+    b.target.dispatchEvent(new CustomEvent('nr:conflicts-changed', { detail: {} }));
+    expect(b.engine.getState().counts.conflict).toBe(0);
+  });
+
+  test('an operation parked as `conflict` before #154 stays untouched and holds back its note only', async () => {
+    const { engine, store, sends } = setup({
+      ops: [op('a.md', { state: 'conflict', currentSha: 'old' }), op('b.md')],
+    });
+    await engine.start();
+    expect(sends.map((s) => s.path)).toEqual(['b.md']);
+    expect(store.outbox).toHaveLength(1);
+    expect(store.outbox[0]).toMatchObject({ path: 'a.md', state: 'conflict' });
+    expect(engine.getState().counts.conflict).toBe(1);
   });
 
   test('any other 4xx marks the operation failed, keeps it queued, stops that note, and does not retry', async () => {
@@ -607,6 +817,7 @@ describe('state, subscription and logging', () => {
     expect(started.run).toBe(finished.run);
     expect(started).toMatchObject({ trigger: 'start', operations: 1 });
     expect(finished).toMatchObject({ outcome: 'drained', conflicts: 1, sent: 0 });
+    expect(all).not.toContain('remote text');
   });
 
   test('destroy stops everything: no more runs, timers or events', async () => {
@@ -962,7 +1173,8 @@ describe('a key that was used for other text (#153 QA-1.1)', () => {
       send: async (o, c) => { if (!store.rotated) { store.rotated = true; throw keyReused(); } throw httpError(412, { currentSha: 'landed' }); },
     });
     await engine.start();
-    expect(store.outbox[0]).toMatchObject({ state: 'conflict', currentSha: 'landed' });
+    expect(store.outbox).toEqual([]);
+    expect(store.conflicts[0]).toMatchObject({ kind: 'edit-edit', localText: 'text of a.md' });
   });
 
   test('a second 422 for the rotated key is a failure, so nothing loops', async () => {
